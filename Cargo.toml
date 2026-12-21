@@ -27,11 +27,11 @@ name = "streamprobe"
 path = "src/bin/streamprobe.rs"
 
 [dependencies]
-chrono = "0.4"
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.29"
 ctrlc = { version = "3", features = ["termination"] }
 ebur128 = "0.1"
+jiff = "1"
 regex = "1"
 rustfft = "6"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

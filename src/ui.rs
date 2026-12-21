@@ -665,7 +665,7 @@ pub fn text_report(st: &State, now: f64, p: Pal, stop_reason: &str) -> String {
     r.push(format!(
         "{}   {}   duration {}   result: {}",
         b("STREAM PROBE REPORT"),
-        st.started_wall.format("%Y-%m-%d %H:%M:%S"),
+        st.started_wall.strftime("%Y-%m-%d %H:%M:%S"),
         fmt_dur(now),
         b(&overall(&fs).to_uppercase())
     ));

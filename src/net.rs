@@ -95,8 +95,12 @@ pub struct OpenLog {
 // ---------------------------------------------------------------------------
 fn provider() -> Arc<CryptoProvider> {
     static P: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
-    P.get_or_init(|| Arc::new(rustls::crypto::ring::default_provider()))
-        .clone()
+    // rustls 0.23.48 deprecated *ring*'s provider because it has no post-quantum key exchange.
+    // We connect as a listener to check a stream, and every server we meet speaks classical
+    // TLS; *ring* keeps the static Linux builds free of a C toolchain (aws-lc needs one).
+    #[allow(deprecated)]
+    let ring = rustls::crypto::ring::default_provider;
+    P.get_or_init(|| Arc::new(ring())).clone()
 }
 
 fn tls_config(insecure: bool) -> Arc<ClientConfig> {
@@ -208,8 +212,8 @@ fn cert_info(der: &[u8]) -> Option<(f64, String, Option<String>)> {
     let (_, cert) = x509_parser::parse_x509_certificate(der).ok()?;
     let not_after = cert.validity().not_after.timestamp();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs_f64();
-    let expires = chrono::DateTime::from_timestamp(not_after, 0)
-        .map(|d| d.format("%Y-%m-%d").to_string())
+    let expires = jiff::Timestamp::from_second(not_after)
+        .map(|d| d.strftime("%Y-%m-%d").to_string())
         .unwrap_or_default();
     let issuer = cert.issuer();
     let name = issuer

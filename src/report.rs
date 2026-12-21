@@ -161,7 +161,8 @@ pub fn json_report(st: &State, now: f64, stop_reason: &str) -> Value {
         "url": st.url,
         "stream_url": st.final_url,
         "mode": if st.mode_direct { "direct" } else { "http" },
-        "started_at": st.started_wall.to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
+        // RFC 3339 to the second, with the offset written out: 2026-12-21T19:30:00+00:00.
+        "started_at": st.started_wall.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string(),
         "duration_s": round(now, 1),
         "stop_reason": stop_reason,
         "result": overall(&fs),
