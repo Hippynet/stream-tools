@@ -31,6 +31,10 @@ Source mounts (stream-tools send), relayed live to listeners, like Icecast:
   GET /live*           the relayed stream (404 with no source connected)
   GET /admin/sources   JSON: per mount, source connections, methods and
                        audio bytes received after the request head
+
+Tripwire, on port + 1: counts every TCP connection and closes it at once.
+  GET /admin/tripwire  JSON: {"connections": n}. The suite points plans and
+                       refused sends at it to check they connect to nothing.
 """
 import base64
 import json
@@ -61,6 +65,7 @@ dropped = set()
 SOURCE_AUTH = "Basic " + base64.b64encode(b"source:hackme").decode()
 SOURCES = {}  # mount -> Relay, while a source is connected
 STATS = {}  # mount -> {"connections": n, "methods": [...], "bytes": n}
+TRIPWIRE = {"connections": 0}
 LOCK = threading.Lock()
 PAN = {"-swapped": "pan=stereo|c0=c1|c1=c0",
        "-mono": "pan=stereo|c0=0.5*c0+0.5*c1|c1=0.5*c0+0.5*c1"}
@@ -146,9 +151,9 @@ class H(socketserver.BaseRequestHandler):
         if path.startswith("/live") and path in SOURCES:
             self.listener(s, SOURCES[path])
             return
-        if path == "/admin/sources":
+        if path in ("/admin/sources", "/admin/tripwire"):
             with LOCK:
-                body = json.dumps(STATS).encode()
+                body = json.dumps(STATS if path == "/admin/sources" else TRIPWIRE).encode()
             s.sendall(b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n" + body)
             return
         if path == "/listen.pls":
@@ -326,11 +331,25 @@ class H(socketserver.BaseRequestHandler):
         s.sendall(f"HTTP/1.0 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {len(data)}\r\n\r\n".encode() + data)
 
 
+def tripwire(port):
+    """Count every connection to `port`, and hang up."""
+    ls = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    ls.bind(("127.0.0.1", port))
+    ls.listen(16)
+    while True:
+        c, _ = ls.accept()
+        with LOCK:
+            TRIPWIRE["connections"] += 1
+        c.close()
+
+
 for f in {m[0] for m in MOUNTS.values()}:
     DATA[f] = open(f"{DIR}/{f}", "rb").read()
 socketserver.ThreadingTCPServer.allow_reuse_address = True
 socketserver.ThreadingTCPServer.request_queue_size = 64  # the e2e suite opens ~8 at once
 srv = socketserver.ThreadingTCPServer(("127.0.0.1", PORT), H)
 srv.daemon_threads = True
-print(f"fake icecast on {PORT}", flush=True)
+threading.Thread(target=tripwire, args=(PORT + 1,), daemon=True).start()
+print(f"fake icecast on {PORT}, tripwire on {PORT + 1}", flush=True)
 srv.serve_forever()
