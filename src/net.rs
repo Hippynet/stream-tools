@@ -62,7 +62,7 @@ impl Write for Conn {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct NetError {
     pub code: String,
     pub msg: String,
@@ -413,6 +413,14 @@ pub struct Resolved {
     /// Without duplicates, in the resolver's order.
     pub addrs: Vec<SocketAddr>,
     pub dns_ms: f64,
+}
+
+impl Resolved {
+    /// The internal-address guard for these addresses, as `connect_resolved`
+    /// will apply it: for checking before anything connects.
+    pub fn check(&self, allow: Allow) -> Result<(), NetError> {
+        guard(&self.host, &self.addrs, allow, "")
+    }
 }
 
 /// Look up `url`'s host once. `connect_resolved` then connects only to these

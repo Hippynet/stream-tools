@@ -28,6 +28,7 @@ mod report;
 mod send;
 mod signal;
 mod state;
+mod targets;
 mod timeline;
 mod ui;
 
