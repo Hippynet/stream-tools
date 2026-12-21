@@ -2,6 +2,8 @@
 //! The codes are a stable interface (documented in docs/FINDINGS.md) that
 //! scripts consuming `--json` rely on: don't rename them casually.
 
+use crate::expect::{describe, why_missing, ExpectState, Status};
+use crate::signal::Signal;
 use crate::state::*;
 
 pub struct Finding {
@@ -319,6 +321,13 @@ pub fn findings(st: &State, now: f64, final_: bool) -> Vec<Finding> {
         );
     }
 
+    // expected test signal (--expect) -------------------------------------------------
+    if let Some(e) = &st.expect {
+        if let Some((level, code, msg)) = expect_finding(e, st.audio_sec, final_) {
+            add(level, code, msg);
+        }
+    }
+
     // audio -------------------------------------------------------------------------
     let total: f64 = st.class_sec.iter().sum();
     if total >= 5.0 {
@@ -365,7 +374,9 @@ pub fn findings(st: &State, now: f64, final_: bool) -> Vec<Finding> {
                     ),
                 );
             }
-            if p(Class::MonoContent) > 80.0 {
+            // a test tone is mono by design: with --expect, the expected signal is the check
+            let content = st.expect.is_none();
+            if content && p(Class::MonoContent) > 80.0 {
                 add(
                     Level::Warn,
                     "mono_content",
@@ -374,7 +385,7 @@ pub fn findings(st: &State, now: f64, final_: bool) -> Vec<Finding> {
                         p(Class::MonoContent)
                     ),
                 );
-            } else if p(Class::MonoContent) > 30.0 {
+            } else if content && p(Class::MonoContent) > 30.0 {
                 add(
                     Level::Info,
                     "partly_mono",
@@ -383,7 +394,7 @@ pub fn findings(st: &State, now: f64, final_: bool) -> Vec<Finding> {
                         p(Class::MonoContent)
                     ),
                 );
-            } else if p(Class::Stereo) > 50.0 {
+            } else if content && p(Class::Stereo) > 50.0 {
                 add(
                     Level::Ok,
                     "stereo",
@@ -448,7 +459,8 @@ pub fn findings(st: &State, now: f64, final_: bool) -> Vec<Finding> {
         );
     }
 
-    if let (Some(bw), true) = (st.bandwidth, st.spec_n >= 10) {
+    // ...and narrow: its bandwidth says nothing about the stream's quality
+    if let (Some(bw), true) = (st.bandwidth, st.spec_n >= 10 && st.expect.is_none()) {
         let bw = bw / 1000.0;
         if bw < 11.0 {
             let why = match decl {
@@ -491,6 +503,60 @@ pub fn findings(st: &State, now: f64, final_: bool) -> Vec<Finding> {
 
     out.sort_by_key(|f| std::cmp::Reverse(f.level)); // stable: keeps order within a level
     out
+}
+
+/// The finding for `--expect`: found (with when and how loud), or what is
+/// wrong. Live (not `final_`), a fault is shown only after 10 s of audio.
+fn expect_finding(e: &ExpectState, audio_sec: f64, final_: bool) -> Option<(Level, &'static str, String)> {
+    let name = describe(e.signal);
+    let v = e.verdict();
+    if v == Status::Ok {
+        let at = e.found_at.unwrap_or(0.0);
+        let pct = e.present_pct().unwrap_or(100.0);
+        if pct < 80.0 {
+            return Some((
+                Level::Warn,
+                "expected_signal_intermittent",
+                format!(
+                    "Expected {name} found {at:.1} s after the start, but present only {pct:.0}% of the time since"
+                ),
+            ));
+        }
+        let levels = match (e.level_db(0), e.level_db(1)) {
+            (Some(l), Some(r)) => format!(", level L {l:.1} / R {r:.1} dBFS"),
+            _ => String::new(),
+        };
+        let lr = if e.signal == Signal::Glits {
+            ", left and right the right way round"
+        } else {
+            ""
+        };
+        return Some((
+            Level::Ok,
+            "expected_signal_found",
+            format!("Expected {name} found {at:.1} s after the start{lr}{levels}"),
+        ));
+    }
+    if !final_ && e.checked_sec < 10.0 {
+        return None;
+    }
+    let msg = match v {
+        Status::Swapped => "GLITS arrives with left and right swapped - check cabling and the channel mapping of the encoder, processing and any relay".to_string(),
+        Status::Mono => "GLITS arrives mono (the same on both channels) - something in the chain sums the channels or copies one to both".to_string(),
+        Status::LeftMissing | Status::RightMissing => format!(
+            "Expected {name} arrives only on the {} channel",
+            if v == Status::LeftMissing { "right" } else { "left" }
+        ),
+        _ if e.checked_sec == 0.0 && audio_sec > 0.0 => {
+            format!("Expected {name} not found: too little audio to check (GLITS needs about 5 s)")
+        }
+        _ => format!(
+            "Expected {name} not found in {:.0} s of audio: {}",
+            e.checked_sec,
+            why_missing(v, e.other_hz)
+        ),
+    };
+    Some((Level::Bad, v.finding(), msg))
 }
 
 pub fn overall(fs: &[Finding]) -> &'static str {
@@ -560,6 +626,74 @@ mod tests {
         let fs = findings(&st, 8.0, true);
         assert!(codes(&fs).contains(&"no_audio"));
         assert_eq!(overall(&fs), "problems");
+    }
+
+    fn feed(st: &mut State, status: Status, blocks: usize) {
+        let t0 = st.expect.as_ref().map_or(0.0, |e| e.checked_sec);
+        for i in 0..blocks {
+            let v = crate::expect::Verdict {
+                status: Some(status),
+                level: [Some(0.12), Some(0.12)],
+                other_hz: None,
+            };
+            crate::expect::record(st, v, t0 + i as f64 * BLOCK_SEC);
+        }
+    }
+
+    fn with_expect(sig: Signal) -> State {
+        let mut st = base();
+        st.audio_sec = 30.0;
+        st.first_audio = Some(0.5);
+        st.class_sec[Class::MonoContent.idx()] = 30.0; // a test tone is L = R
+        st.expect = Some(ExpectState::new(sig));
+        st
+    }
+
+    #[test]
+    fn expected_signal_findings() {
+        // found: ok, and the mono-content check (which a tone trips) is left out
+        let mut st = with_expect(Signal::Glits);
+        feed(&mut st, Status::Ok, 120);
+        let fs = findings(&st, 30.0, true);
+        let c = codes(&fs);
+        assert!(
+            c.contains(&"expected_signal_found") && !c.contains(&"mono_content"),
+            "{c:?}"
+        );
+        assert_eq!(overall(&fs), "healthy");
+        let mut plain = with_expect(Signal::Glits);
+        plain.expect = None;
+        assert!(codes(&findings(&plain, 30.0, true)).contains(&"mono_content"));
+
+        // swapped, mono, one channel: problems with their own codes
+        for (status, code) in [
+            (Status::Swapped, "channels_swapped"),
+            (Status::Mono, "expected_signal_mono"),
+            (Status::RightMissing, "expected_signal_one_channel"),
+            (Status::NoIdent, "expected_signal_missing"),
+        ] {
+            let mut st = with_expect(Signal::Glits);
+            feed(&mut st, Status::Missing, 20); // before the sender started
+            feed(&mut st, status, 80);
+            let fs = findings(&st, 30.0, true);
+            assert!(codes(&fs).contains(&code), "{status:?}: {:?}", codes(&fs));
+            assert_eq!(overall(&fs), "problems");
+        }
+
+        // found, then gone for most of the time
+        let mut st = with_expect(Signal::Tone(1000.0));
+        feed(&mut st, Status::Ok, 20);
+        feed(&mut st, Status::Missing, 80);
+        assert!(codes(&findings(&st, 30.0, true)).contains(&"expected_signal_intermittent"));
+        assert!(st.events.iter().any(|e| e.code == "expected_signal_lost"));
+
+        // never there: missing at the end; live, only after 10 s of checking
+        let mut st = with_expect(Signal::Tone(1000.0));
+        feed(&mut st, Status::Missing, 20);
+        assert!(!codes(&findings(&st, 5.0, false))
+            .iter()
+            .any(|c| c.starts_with("expected")));
+        assert!(codes(&findings(&st, 5.0, true)).contains(&"expected_signal_missing"));
     }
 
     #[test]

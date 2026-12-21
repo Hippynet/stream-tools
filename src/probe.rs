@@ -22,9 +22,10 @@ use crossterm::event::{self, Event as TermEvent, KeyCode, KeyEventKind, KeyModif
 use crossterm::{cursor, execute, terminal};
 use url::Url;
 
+use crate::signal::Signal;
 use crate::state::*;
 use crate::ui::Pal;
-use crate::{analysis, decoder, findings, live, net, report, ui, VERSION};
+use crate::{analysis, decoder, expect, findings, live, net, report, ui, VERSION};
 
 #[derive(Parser)]
 #[command(
@@ -59,6 +60,9 @@ pub struct ProbeArgs {
     /// internal server by hostname). Implied when the URL is a literal internal IP or localhost.
     #[arg(long)]
     allow_internal: bool,
+    /// Check that listeners get this test signal (as sent by `stream-tools send`): tone, tone:FREQ or glits
+    #[arg(long, value_name = "SIGNAL", value_parser = expect::parse_expect)]
+    expect: Option<Signal>,
 }
 
 /// ffmpeg exited: log it, and if it never produced audio, that's `no_audio`.
@@ -231,6 +235,7 @@ pub fn run(args: ProbeArgs) -> ! {
         url_s = format!("http://{url_s}");
     }
     let sh = Arc::new(Shared::new(&url_s, args.insecure, args.allow_internal));
+    sh.lock().expect = args.expect.map(expect::ExpectState::new);
     {
         let sh = sh.clone();
         let _ = ctrlc::set_handler(move || {

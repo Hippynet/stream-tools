@@ -1,5 +1,6 @@
 //! Terminal output: live dashboard, status lines and the text report.
 
+use crate::expect::{describe, ExpectState, Status, STATUSES};
 use crate::findings::{codec_name, codec_profile, declared_kbps, findings, overall};
 use crate::state::*;
 use crate::timeline::{column, pick_zoom, Delivery};
@@ -444,6 +445,38 @@ impl TimelineCache {
     }
 }
 
+/// `--expect` in one line: the signal, its current state, when it was found,
+/// its level and how steadily it has been there.
+pub fn expect_line(e: &ExpectState, p: Pal) -> String {
+    let r = p.reset();
+    let (col, state) = match e.status {
+        None => (p.dim(), "listening…".to_string()),
+        Some(Status::Ok) => (p.green(), "OK".to_string()),
+        Some(Status::WrongFrequency) => (
+            p.red(),
+            format!(
+                "WRONG FREQUENCY ({})",
+                e.other_hz.map_or("?".into(), |h| format!("{h:.0} Hz"))
+            ),
+        ),
+        Some(s) => (p.red(), s.code().replace('_', " ").to_uppercase()),
+    };
+    let mut t = format!("{}: {col}{}{state}{r}", describe(e.signal), p.bold());
+    if let Some(at) = e.found_at {
+        t += &format!("   found {at:.1}s after the start");
+    }
+    match (e.level_db(0), e.level_db(1)) {
+        (Some(l), Some(rr)) => t += &format!("   level L {l:.1} / R {rr:.1} dBFS"),
+        (Some(l), None) => t += &format!("   level L {l:.1} dBFS, R none"),
+        (None, Some(rr)) => t += &format!("   level L none, R {rr:.1} dBFS"),
+        _ => {}
+    }
+    if let Some(pct) = e.present_pct() {
+        t += &format!("   present {pct:.0}% since");
+    }
+    t
+}
+
 pub fn render(st: &State, now: f64, width: usize, height: usize, p: Pal, cache: &mut TimelineCache) -> String {
     let r = p.reset();
     let mut out: Vec<String> = Vec::new();
@@ -556,6 +589,9 @@ pub fn render(st: &State, now: f64, width: usize, height: usize, p: Pal, cache: 
         red(st.disconnects.to_string(), st.disconnects > 0)
     );
     out.push(lab("DELIVERY", p) + &net);
+    if let Some(e) = &st.expect {
+        out.push(lab("EXPECT", p) + &expect_line(e, p));
+    }
     out.push(String::new());
     let key = (now as u64, width);
     if cache.key != key {
@@ -607,8 +643,11 @@ pub fn status_line(st: &State, now: f64) -> String {
     let cls = st.cur.map_or("--", |c| c.class.code());
     let bw = st.bandwidth.map_or("--".into(), |b| format!("{:.1}kHz", b / 1000.0));
     let rt = st.realtime_ratio().map_or("--".into(), |x| format!("{x:.2}x"));
+    let expect = st.expect.as_ref().map_or(String::new(), |e| {
+        format!(", expect {}", e.status.map_or("listening", |s| s.code()))
+    });
     format!(
-        "[{}] short-term {} LUFS, {cls}, bandwidth {bw}, realtime {rt}, buffer {:.1}s, underruns {}, stalls {}, disconnects {}, decode errors {}",
+        "[{}] short-term {} LUFS, {cls}, bandwidth {bw}, realtime {rt}, buffer {:.1}s, underruns {}, stalls {}, disconnects {}, decode errors {}{expect}",
         fmt_dur(now),
         fdb(st.lufs_s),
         st.buffer_sec,
@@ -807,6 +846,19 @@ pub fn text_report(st: &State, now: f64, p: Pal, stop_reason: &str) -> String {
             "  underruns {}, stalls {}, disconnects {}, decoder errors {}",
             st.underruns, st.stalls, st.disconnects, st.decode_errors
         ));
+        if let Some(e) = &st.expect {
+            r.push(String::new());
+            r.push(b("EXPECTED SIGNAL"));
+            r.push(format!("  {}", expect_line(e, p)));
+            let secs: Vec<String> = STATUSES
+                .iter()
+                .filter(|s| e.seconds(**s) > 0.0)
+                .map(|s| format!("{} {:.0}s", s.code().replace('_', " "), e.seconds(*s)))
+                .collect();
+            if !secs.is_empty() {
+                r.push(format!("  checked {:.0}s: {}", e.checked_sec, secs.join(", ")));
+            }
+        }
         if !st.titles.is_empty() {
             r.push(String::new());
             r.push(b("NOW-PLAYING HISTORY"));

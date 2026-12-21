@@ -2,9 +2,35 @@
 
 use serde_json::{json, Map, Value};
 
+use crate::expect::{expected_hz, ExpectState, Status, PRESENT_DBFS, PURITY, STATUSES};
 use crate::findings::{channel_pct, codec_name, codec_profile, declared_kbps, findings, overall};
 use crate::state::*;
 use crate::timeline::{column, pick_zoom};
+
+/// The `expect` section (only with --expect).
+fn expect_json(e: &ExpectState) -> Value {
+    let verdict = e.verdict();
+    let by_status: Map<String, Value> = STATUSES
+        .iter()
+        .filter(|s| e.seconds(**s) > 0.0)
+        .map(|s| (s.code().to_string(), json!(round(e.seconds(*s), 1))))
+        .collect();
+    json!({
+        "signal": e.signal.to_string(),
+        "frequency_hz": expected_hz(e.signal),
+        "status": verdict.code(),
+        "found": e.found_at.is_some(),
+        "found_at_s": e.found_at.map(|t| round(t, 1)),
+        "present_pct": e.present_pct().map(|p| round(p, 1)),
+        "level_dbfs": jnum(e.level_db_both(), 1),
+        "level_dbfs_left": jnum(e.level_db(0), 1),
+        "level_dbfs_right": jnum(e.level_db(1), 1),
+        "other_tone_hz": e.other_hz.filter(|_| verdict == Status::WrongFrequency).map(f64::round),
+        "seconds_checked": round(e.checked_sec, 1),
+        "seconds_by_status": by_status,
+        "thresholds": {"present_dbfs": PRESENT_DBFS, "purity": PURITY},
+    })
+}
 
 pub fn json_report(st: &State, now: f64, stop_reason: &str) -> Value {
     let fs = findings(st, now, true);
@@ -129,7 +155,7 @@ pub fn json_report(st: &State, now: f64, stop_reason: &str) -> Value {
         })
         .collect();
 
-    json!({
+    let report = json!({
         "tool": "streamprobe",
         "version": crate::VERSION,
         "url": st.url,
@@ -216,5 +242,54 @@ pub fn json_report(st: &State, now: f64, stop_reason: &str) -> Value {
             "phase_corr": PHASE_CORR, "dead_channel_db": ONE_SIDED_DB, "stall_s": STALL_SEC,
             "reconnect_after_s": DEAD_CONN_SEC, "player_prebuffer_s": PLAYER_PREBUFFER,
         },
-    })
+    });
+    // with --expect, its section goes right after the findings; without it,
+    // the report is exactly as it always was
+    let Some(e) = &st.expect else {
+        return report;
+    };
+    match report {
+        Value::Object(fields) => {
+            let mut out = Map::new();
+            for (k, v) in fields {
+                let after_findings = k == "findings";
+                out.insert(k, v);
+                if after_findings {
+                    out.insert("expect".into(), expect_json(e));
+                }
+            }
+            Value::Object(out)
+        }
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::signal::Signal;
+
+    #[test]
+    fn the_expect_section_is_there_only_with_expect() {
+        let mut st = State {
+            tpk_max: -200.0,
+            peak_max: -200.0,
+            ..Default::default()
+        };
+        let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        let plain = keys(&json_report(&st, 10.0, "test"));
+        assert!(!plain.contains(&"expect".to_string()));
+        st.expect = Some(ExpectState::new(Signal::Glits));
+        let v = json_report(&st, 10.0, "test");
+        let with = keys(&v);
+        let at = with.iter().position(|k| k == "expect").expect("expect section");
+        assert_eq!(with[at - 1], "findings");
+        // otherwise the same keys in the same order
+        assert_eq!(
+            with.iter().filter(|k| *k != "expect").cloned().collect::<Vec<_>>(),
+            plain
+        );
+        assert_eq!(v["expect"]["status"], "missing");
+        assert_eq!(v["expect"]["signal"], "glits");
+    }
 }

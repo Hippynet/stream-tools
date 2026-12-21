@@ -18,6 +18,7 @@ macro_rules! regex {
 
 mod analysis;
 mod decoder;
+mod expect;
 mod findings;
 mod frames;
 mod live;

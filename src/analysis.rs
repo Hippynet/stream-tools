@@ -10,6 +10,7 @@ use ebur128::{EbuR128, Mode};
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 
+use crate::expect::{self, Detector};
 use crate::state::*;
 
 struct Analyzer {
@@ -21,6 +22,8 @@ struct Analyzer {
     r128: Option<EbuR128>,
     r128_ch: u32,
     left: Vec<f32>,
+    /// --expect: the test signal detector
+    detector: Option<Detector>,
 }
 
 pub fn analyzer(sh: Arc<Shared>, mut pcm: ChildStdout) {
@@ -42,6 +45,7 @@ pub fn analyzer(sh: Arc<Shared>, mut pcm: ChildStdout) {
         r128: None,
         r128_ch: 2,
         left: Vec::with_capacity(BLOCK_FRAMES),
+        detector: sh.lock().expect.as_ref().map(|e| Detector::new(e.signal)),
     };
     let mut inter = vec![0f32; BLOCK_FRAMES * 2];
     while pcm.read_exact(&mut raw).is_ok() {
@@ -188,8 +192,13 @@ impl Analyzer {
             spectra = Some(cnt);
         }
 
+        let verdict = self.detector.as_mut().map(|d| d.block(inter));
+
         let now = sh.now();
         let mut st = sh.lock();
+        if let Some(v) = verdict {
+            expect::record(&mut st, v, now);
+        }
         if st.first_audio.is_none() {
             st.first_audio = Some(now);
             st.event(

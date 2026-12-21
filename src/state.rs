@@ -276,6 +276,9 @@ pub struct State {
     pub buffer_min: Option<f64>,
     pub underruns: u32,
     pub rt_window: VecDeque<(f64, f64)>,
+
+    // --expect: the test signal we're listening for, and what we found
+    pub expect: Option<crate::expect::ExpectState>,
 }
 
 impl State {
