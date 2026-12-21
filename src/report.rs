@@ -8,7 +8,7 @@ use crate::state::*;
 use crate::timeline::{column, pick_zoom};
 
 /// The `expect` section (only with --expect).
-fn expect_json(e: &ExpectState) -> Value {
+pub fn expect_json(e: &ExpectState) -> Value {
     let verdict = e.verdict();
     let by_status: Map<String, Value> = STATUSES
         .iter()

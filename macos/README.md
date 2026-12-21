@@ -16,7 +16,7 @@ for people on stderr. There's no time limit unless `-t` is given: the app stops 
 | Line | When | What it carries |
 |---|---|---|
 | `start` | once, at once | the version and the URL |
-| `live` | every 250 ms | what the terminal dashboard shows (connection phase, meters, loudness, stereo state, delivery, now playing), the in-progress findings as the dashboard computes them, and the events since the last line |
+| `live` | every 250 ms | what the terminal dashboard shows (connection phase, meters, loudness, stereo state, delivery, now playing), the `expect` section when a test signal is expected, the in-progress findings as the dashboard computes them, and the events since the last line |
 | `report` | about once a second | the report as `--json` writes it, in progress: timeline, connection, headers, format, frames, ffprobe |
 | `final` | once, at the end | the report, the text report and the exit code |
 | `error` | when ffmpeg is missing or won't start | a code and a message |
@@ -28,13 +28,17 @@ The app stops a run with SIGINT and gives it three seconds before SIGKILL. If th
 
 - **Toolbar:** the URL (typed, pasted or dropped; playlist links are followed by `streamprobe`),
   the live status and elapsed time, Check and Stop. Options: duration, "Ignore bad TLS
-  certificate" (`--insecure`) and "Allow internal addresses" (`--allow-internal`).
+  certificate" (`--insecure`), "Allow internal addresses" (`--allow-internal`) and "Expect a test
+  signal" (`--expect`: a 1 kHz tone or GLITS). The button names any option you've changed.
+- **Starting screen:** the streams checked lately, kept on this Mac only. Addresses with a user
+  name, a password or a query (where tokens go) are never kept.
 - **Sidebar:** the verdict (Healthy, Warnings, Problems) and the findings, worst first. Select a
   finding to see what it means and what to check, from [docs/FINDINGS.md](../docs/FINDINGS.md)
   (bundled at build time, so the app never drifts from the docs), and where it happened on the
   timeline.
-- **Live:** level meters, loudness, stereo state, delivery, quality, now playing and the timeline,
-  drawn natively with the same rows as the terminal dashboard.
+- **Live:** the station, its format and what's playing; whether an expected test signal is
+  arriving, on which channels and at what level; level meters, loudness, stereo state, delivery,
+  quality; and the timeline, drawn natively with the same rows as the terminal dashboard.
 - **Details:** station, server, connection timing, TLS, redirects, format, frames, ffprobe and
   every response header.
 - **Events:** the event log.
@@ -43,6 +47,11 @@ The app stops a run with SIGINT and gives it three seconds before SIGKILL. If th
 
 Timeline highlights use a small display-only table (`FindingHighlight.swift`): which events or
 timeline rows belong to which finding. It never decides whether something is a problem.
+
+## Listening only
+
+The app only ever listens. Sending a test signal takes over what a station's listeners hear, so
+that stays in `stream-tools send`, with its targets file and its spelled-out confirmation.
 
 ## Station text is data
 

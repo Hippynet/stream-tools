@@ -17,6 +17,7 @@ struct CheckWindow: View {
     @State private var tab: DetailTab = .live
     @State private var helperMissing = false
     @State private var started = false
+    @State private var recent = RecentStreams()
 
     var body: some View {
         NavigationSplitView {
@@ -34,6 +35,7 @@ struct CheckWindow: View {
             started = true
             #if DEBUG
             if let t = DebugHooks.tab { tab = t }
+            options.expect = DebugHooks.expect
             #endif
             if let u = initialURL {
                 urlText = u
@@ -57,10 +59,10 @@ struct CheckWindow: View {
                 banner.padding([.horizontal, .top], 14)
             }
             if session.phase == .idle && !helperMissing {
-                ContentUnavailableView(
-                    "Check a stream",
-                    systemImage: "waveform.badge.magnifyingglass",
-                    description: Text("Paste an Icecast, Shoutcast, playlist or HLS URL above and press Return."))
+                StartView(recent: recent) { url in
+                    urlText = url
+                    check()
+                }
             } else if session.phase != .idle {
                 Picker("View", selection: $tab) {
                     ForEach(DetailTab.allCases) { Text($0.rawValue).tag($0) }
@@ -68,14 +70,14 @@ struct CheckWindow: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
-                .padding(.top, 12)
+                .padding(.vertical, 10)
                 switch tab {
                 case .live: LiveTab(session: session, highlight: highlight)
                 case .details: DetailsTab(report: session.report, startInfo: session.startInfo)
                 case .events: EventsTab(events: session.events, isRunning: session.isActive)
                 }
             }
-            Spacer(minLength: 0)
+            if session.phase != .idle || helperMissing { Spacer(minLength: 0) }
         }
         .frame(minWidth: 560, minHeight: 480)
     }
@@ -128,19 +130,29 @@ struct CheckWindow: View {
             }
         }
         ToolbarItemGroup(placement: .primaryAction) {
-            Button { showOptions.toggle() } label: { Label("Options", systemImage: "slider.horizontal.3") }
-                .help("Duration and connection options")
+            Button { showOptions.toggle() } label: {
+                // changed options say so: a forgotten one changes what a check means
+                switch options.summary.count {
+                case 0: Label("Options", systemImage: "slider.horizontal.3")
+                case 1: Label(options.summary[0], systemImage: "slider.horizontal.3").labelStyle(.titleAndIcon)
+                default: Label("\(options.summary.count) options", systemImage: "slider.horizontal.3").labelStyle(.titleAndIcon)
+                }
+            }
+                .help(options.summary.isEmpty ? "Duration, test signal and connection options"
+                    : options.summary.joined(separator: ", "))
                 .popover(isPresented: $showOptions, arrowEdge: .bottom) { OptionsPopover(options: $options) }
                 .disabled(session.isActive)
             if session.isActive {
-                Button(action: session.stop) { Label("Stop", systemImage: "stop.fill") }
+                Button(action: session.stop) { Label("Stop", systemImage: "stop.fill").labelStyle(.titleAndIcon) }
                     .keyboardShortcut(".", modifiers: .command)
                     .disabled(session.isStopping)
                     .help("Stop and show the final report (⌘.)")
             } else {
                 Button(action: check) {
                     Label(session.result != nil ? "Check Again" : "Check", systemImage: "play.fill")
+                        .labelStyle(.titleAndIcon)
                 }
+                .buttonStyle(.borderedProminent)
                 .disabled(!CheckRequest(url: urlText).isValid)
                 .help("Check this stream (Return)")
                 if session.result != nil {
@@ -166,13 +178,15 @@ struct CheckWindow: View {
 
     private func check() {
         let req = CheckRequest(url: urlText, durationS: options.durationS,
-                               insecure: options.insecure, allowInternal: options.allowInternal)
+                               insecure: options.insecure, allowInternal: options.allowInternal,
+                               expect: options.expect)
         guard req.isValid, !session.isActive else { return }
         guard let bin = ProbeBinary.locate() else {
             helperMissing = true
             return
         }
         helperMissing = false
+        recent.add(req.trimmedURL)
         session.start(req, binary: bin)
     }
 }

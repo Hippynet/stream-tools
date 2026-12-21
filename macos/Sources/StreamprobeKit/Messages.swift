@@ -64,6 +64,16 @@ public struct LiveSnapshot: Decodable, Sendable, Equatable {
         public var previous: String?
     }
 
+    /// The test signal asked for with `--expect`.
+    public struct Expected: Decodable, Sendable, Equatable {
+        public var signal: String
+        public var status: String
+        public var found: Bool
+        public var foundAtS, endedAtS: Double?
+        public var presentPct: Double?
+        public var levelDbfsLeft, levelDbfsRight: Double?
+    }
+
     public var elapsedS: Double
     public var phase: String
     public var streamUrl: String
@@ -73,6 +83,8 @@ public struct LiveSnapshot: Decodable, Sendable, Equatable {
     public var quality: Quality
     public var delivery: Delivery
     public var nowPlaying: NowPlaying
+    /// Only when the check was asked to expect a test signal.
+    public var expect: Expected?
     public var result: String
     public var findings: [Finding]
     public var events: [ProbeEvent]
