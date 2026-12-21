@@ -20,6 +20,7 @@
 //! 3 could not connect or no answer, or ffmpeg missing or failing.
 
 use std::io::{self, BufRead, IsTerminal, Read, Write};
+use std::net::IpAddr;
 use std::path::Path;
 use std::process::{exit, Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,7 +32,7 @@ use clap::ValueEnum;
 use serde_json::{json, Map, Value};
 use url::{Position, Url};
 
-use crate::net::{self, Allow, Conn, NetError, OpenLog};
+use crate::net::{self, Allow, Conn, NetError, OpenLog, Resolved};
 use crate::signal::{Signal, SIGNAL_RATE};
 use crate::state::{cap, fmt_dur, round, ConnInfo};
 use crate::{decoder, VERSION};
@@ -244,13 +245,14 @@ pub fn source_request(method: Method, url: &Url, user: &str, password: &str, d: 
 fn attempt(
     method: Method,
     url: &Url,
+    to: &Resolved,
     user: &str,
     password: &str,
     d: &StreamDesc,
     allow: Allow,
 ) -> Result<Session, (Box<Outcome>, bool)> {
     let mut log = OpenLog::default();
-    let (mut conn, mut info) = match net::connect(url, false, allow, &mut log) {
+    let (mut conn, mut info) = match net::connect_resolved(url, to, false, allow, &mut log) {
         Ok(x) => x,
         Err(e) => return Err((Box::new(connect_failed(e, &log, log.info.clone())), false)),
     };
@@ -349,10 +351,12 @@ fn refused(status: u16, status_line: &str, said: &str, method: Method) -> Outcom
     o
 }
 
-/// Open a source connection: PUT, then (with `MethodArg::Auto`) SOURCE if
-/// the server doesn't take PUT.
+/// Open a source connection to the addresses in `to` (looked up once, by the
+/// caller): PUT, then (with `MethodArg::Auto`) SOURCE if the server doesn't
+/// take PUT. The SOURCE try goes to the address that answered the PUT.
 pub fn login(
     url: &Url,
+    to: &Resolved,
     user: &str,
     password: &str,
     d: &StreamDesc,
@@ -364,15 +368,19 @@ pub fn login(
         MethodArg::Put => &[Method::Put],
         MethodArg::Source => &[Method::Source],
     };
+    let mut to = to.clone();
     let mut last = None;
     for (i, m) in methods.iter().enumerate() {
-        match attempt(*m, url, user, password, d, allow) {
+        match attempt(*m, url, &to, user, password, d, allow) {
             Ok(s) => return Ok(s),
             Err((mut o, fall_back)) => {
                 o.method = Some(*m);
                 let more = i + 1 < methods.len();
                 if !(fall_back && more) {
                     return Err(o);
+                }
+                if let Some(ip) = o.info.as_ref().and_then(|c| c.ip.parse::<IpAddr>().ok()) {
+                    to.addrs.retain(|a| a.ip() == ip);
                 }
                 last = Some(o);
             }
@@ -769,6 +777,11 @@ pub fn run(args: SendArgs) -> ! {
         }
     };
     let target = format!("{}{}", net::host_header(&url), mount(&url));
+    // one DNS lookup: every connection goes to these addresses
+    let to = match net::resolve(&url) {
+        Ok(r) => r,
+        Err(e) => finish(&connect_failed(e, &OpenLog::default(), None), &url, &args, duration),
+    };
     let password = read_password(&args, &target).unwrap_or_else(|e| usage_error(&e));
     let typed = net::start_allows_internal(&url);
     let allow = Allow {
@@ -852,7 +865,7 @@ pub fn run(args: SendArgs) -> ! {
         };
         eprintln!("stream-tools send: {what} to {target} …");
     }
-    let session = match login(&url, &args.user, &password, &desc, args.method, allow) {
+    let session = match login(&url, &to, &args.user, &password, &desc, args.method, allow) {
         Ok(s) => s,
         Err(o) => {
             if let Some((enc, _, _)) = &encoder {
@@ -900,6 +913,10 @@ mod tests {
             codec: Codec::Mp3,
             bitrate: 128,
         }
+    }
+
+    fn to(url: &Url) -> Resolved {
+        net::resolve(url).expect("a literal IP resolves")
     }
 
     fn lan() -> Allow {
@@ -1062,7 +1079,8 @@ mod tests {
             },
             1,
         );
-        let s = login(&url, "source", PW, &desc(), MethodArg::Auto, lan()).unwrap_or_else(|o| panic!("{o:?}"));
+        let s =
+            login(&url, &to(&url), "source", PW, &desc(), MethodArg::Auto, lan()).unwrap_or_else(|o| panic!("{o:?}"));
         assert_eq!(s.method, Method::Put);
         assert_eq!(s.status, "HTTP/1.1 100 Continue");
         drop(s); // what --check-only does once accepted
@@ -1076,6 +1094,25 @@ mod tests {
     }
 
     #[test]
+    fn login_connects_only_to_the_addresses_it_was_given() {
+        // the host name doesn't resolve: success proves there was no second lookup
+        let (url, rx) = fake_server(|_| "HTTP/1.1 100 Continue\r\n\r\n".into(), 1);
+        let port = url.port().unwrap();
+        let named = Url::parse(&format!("http://no-such-host.invalid:{port}/test")).unwrap();
+        let given = Resolved {
+            host: "no-such-host.invalid".into(),
+            port,
+            addrs: vec![([127, 0, 0, 1], port).into()],
+            dns_ms: 0.0,
+        };
+        let s =
+            login(&named, &given, "source", PW, &desc(), MethodArg::Auto, lan()).unwrap_or_else(|o| panic!("{o:?}"));
+        assert_eq!(s.info.ip, "127.0.0.1");
+        drop(s);
+        assert!(seen(&rx).head.starts_with("PUT /test "));
+    }
+
+    #[test]
     fn wrong_password_is_refused() {
         let (url, rx) = fake_server(
             |_| {
@@ -1083,7 +1120,7 @@ mod tests {
             },
             1,
         );
-        let o = login(&url, "source", "wrong", &desc(), MethodArg::Auto, lan())
+        let o = login(&url, &to(&url), "source", "wrong", &desc(), MethodArg::Auto, lan())
             .err()
             .expect("refused");
         assert_eq!((o.result, o.code.as_str(), o.exit_code()), ("refused", "http_401", 2));
@@ -1097,7 +1134,7 @@ mod tests {
             |_| "HTTP/1.0 403 Forbidden\r\nContent-Type: text/html\r\n\r\n<b>Mountpoint in use\x1b[2J</b>".into(),
             1,
         );
-        let o = login(&url, "source", PW, &desc(), MethodArg::Auto, lan())
+        let o = login(&url, &to(&url), "source", PW, &desc(), MethodArg::Auto, lan())
             .err()
             .expect("refused");
         assert_eq!(
@@ -1124,7 +1161,8 @@ mod tests {
             },
             2,
         );
-        let s = login(&url, "source", PW, &desc(), MethodArg::Auto, lan()).unwrap_or_else(|o| panic!("{o:?}"));
+        let s =
+            login(&url, &to(&url), "source", PW, &desc(), MethodArg::Auto, lan()).unwrap_or_else(|o| panic!("{o:?}"));
         assert_eq!((s.method, s.status.as_str()), (Method::Source, "HTTP/1.0 200 OK"));
         drop(s);
         assert!(seen(&rx).head.starts_with("PUT "));
@@ -1132,7 +1170,7 @@ mod tests {
         assert!(second.head.starts_with("SOURCE ") && second.body_bytes == 0);
         // with --method put there is no second try
         let (url, _rx) = fake_server(|_| "HTTP/1.0 405 Method Not Allowed\r\n\r\n".into(), 1);
-        let o = login(&url, "source", PW, &desc(), MethodArg::Put, lan())
+        let o = login(&url, &to(&url), "source", PW, &desc(), MethodArg::Put, lan())
             .err()
             .expect("refused");
         assert_eq!((o.result, o.code.as_str()), ("refused", "http_405"));
@@ -1145,7 +1183,7 @@ mod tests {
         let port = l.local_addr().unwrap().port();
         drop(l);
         let url = Url::parse(&format!("http://127.0.0.1:{port}/test")).unwrap();
-        let o = login(&url, "source", PW, &desc(), MethodArg::Auto, lan())
+        let o = login(&url, &to(&url), "source", PW, &desc(), MethodArg::Auto, lan())
             .err()
             .expect("fails");
         assert_eq!(
@@ -1153,16 +1191,24 @@ mod tests {
             ("connect_failed", "tcp_failed", 3)
         );
         // the internal-address guard: refused before connecting
-        let o = login(&url, "source", PW, &desc(), MethodArg::Auto, Allow::default())
-            .err()
-            .expect("blocked");
+        let o = login(
+            &url,
+            &to(&url),
+            "source",
+            PW,
+            &desc(),
+            MethodArg::Auto,
+            Allow::default(),
+        )
+        .err()
+        .expect("blocked");
         assert_eq!((o.result, o.code.as_str()), ("connect_failed", "blocked_internal"));
     }
 
     #[test]
     fn json_outcome_never_contains_the_password() {
         let (url, _rx) = fake_server(|_| "HTTP/1.0 401 Unauthorized\r\n\r\n".into(), 1);
-        let o = login(&url, "source", PW, &desc(), MethodArg::Auto, lan())
+        let o = login(&url, &to(&url), "source", PW, &desc(), MethodArg::Auto, lan())
             .err()
             .expect("refused");
         let args = SendArgs {

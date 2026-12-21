@@ -405,13 +405,20 @@ pub fn start_allows_internal(url: &Url) -> Allow {
     }
 }
 
-/// Connect to `url`'s host: DNS, the internal-address guard, TCP and, for
-/// https, TLS (with timings and certificate details in the returned
-/// `ConnInfo`). We connect only to the addresses the guard checked, so DNS
-/// rebinding can't slip past it. On failure, what was learnt so far is left
-/// in `log.info`, and a certificate problem in `log.tls_error`.
-pub fn connect(url: &Url, insecure: bool, allow: Allow, log: &mut OpenLog) -> Result<(Conn, ConnInfo), NetError> {
-    let scheme = url.scheme().to_string();
+/// A host's addresses from one DNS lookup, in the order they will be tried.
+#[derive(Clone, Debug)]
+pub struct Resolved {
+    pub host: String,
+    pub port: u16,
+    /// Without duplicates, in the resolver's order.
+    pub addrs: Vec<SocketAddr>,
+    pub dns_ms: f64,
+}
+
+/// Look up `url`'s host once. `connect_resolved` then connects only to these
+/// addresses, so what a caller showed (or checked) is what gets connected to.
+pub fn resolve(url: &Url) -> Result<Resolved, NetError> {
+    let scheme = url.scheme();
     if scheme != "http" && scheme != "https" {
         return Err(err("bad_url", format!("unsupported scheme '{scheme}'")));
     }
@@ -422,24 +429,67 @@ pub fn connect(url: &Url, insecure: bool, allow: Allow, log: &mut OpenLog) -> Re
         None => return Err(err("bad_url", format!("no host in URL {url}"))),
     };
     let port = url.port_or_known_default().unwrap_or(80);
+    let t0 = Instant::now();
+    let found = (host.as_str(), port)
+        .to_socket_addrs()
+        .map_err(|e| err("dns_failed", format!("DNS lookup failed for {host}: {e}")))?;
+    let mut addrs: Vec<SocketAddr> = Vec::new();
+    for a in found {
+        if !addrs.contains(&a) {
+            addrs.push(a);
+        }
+    }
+    if addrs.is_empty() {
+        return Err(err(
+            "dns_failed",
+            format!("DNS lookup for {host} returned no addresses"),
+        ));
+    }
+    Ok(Resolved {
+        host,
+        port,
+        addrs,
+        dns_ms: ms(t0),
+    })
+}
+
+/// Connect to `url`'s host: DNS, the internal-address guard, TCP and, for
+/// https, TLS (with timings and certificate details in the returned
+/// `ConnInfo`). We connect only to the addresses the guard checked, so DNS
+/// rebinding can't slip past it. On failure, what was learnt so far is left
+/// in `log.info`, and a certificate problem in `log.tls_error`.
+pub fn connect(url: &Url, insecure: bool, allow: Allow, log: &mut OpenLog) -> Result<(Conn, ConnInfo), NetError> {
+    let r = resolve(url)?;
+    connect_resolved(url, &r, insecure, allow, log)
+}
+
+/// `connect` without the DNS lookup: the guard, then TCP to `r`'s addresses
+/// in order (the first that answers wins; `ConnInfo::ip` says which), then
+/// TLS for https, verified against `url`'s host name.
+pub fn connect_resolved(
+    url: &Url,
+    r: &Resolved,
+    insecure: bool,
+    allow: Allow,
+    log: &mut OpenLog,
+) -> Result<(Conn, ConnInfo), NetError> {
+    let scheme = url.scheme().to_string();
+    if scheme != "http" && scheme != "https" {
+        return Err(err("bad_url", format!("unsupported scheme '{scheme}'")));
+    }
+    let (host, port, addrs) = (r.host.clone(), r.port, &r.addrs);
     let mut info = ConnInfo {
         host: host.clone(),
         port,
         scheme: scheme.clone(),
+        dns_ms: r.dns_ms,
         ..Default::default()
     };
-
-    let t0 = Instant::now();
-    let addrs: Vec<SocketAddr> = (host.as_str(), port)
-        .to_socket_addrs()
-        .map_err(|e| err("dns_failed", format!("DNS lookup failed for {host}: {e}")))?
-        .collect();
-    info.dns_ms = ms(t0);
     let mut ips: Vec<String> = addrs.iter().map(|a| a.ip().to_string()).collect();
     ips.sort();
     ips.dedup();
     info.addrs = ips;
-    if let Err(e) = guard(&host, &addrs, allow, "") {
+    if let Err(e) = guard(&host, addrs, allow, "") {
         log.info = Some(info);
         return Err(e);
     }
@@ -447,7 +497,7 @@ pub fn connect(url: &Url, insecure: bool, allow: Allow, log: &mut OpenLog) -> Re
     let t1 = Instant::now();
     let mut sock = None;
     let mut last_err = None;
-    for a in &addrs {
+    for a in addrs {
         match TcpStream::connect_timeout(a, CONNECT_TIMEOUT) {
             Ok(s) => {
                 info.ip = a.ip().to_string();
