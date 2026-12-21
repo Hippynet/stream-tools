@@ -4,6 +4,25 @@ All notable changes to streamprobe are recorded here. The format follows [Keep a
 
 ## [Unreleased]
 
+### Added
+
+- `stream-tools`, a second binary with subcommands: `stream-tools probe` is `streamprobe` (same options, output, JSON and exit codes), and `streamprobe` stays as it is. Release archives (now `stream-tools-<version>-<platform>.tar.gz`) and the installer ship both.
+- `stream-tools send`: streams a generated test signal to an Icecast server (or Liquidsoap harbor) as a source client, for end-to-end tests. Signals: `tone` (1 kHz at -18 dBFS, or `tone:FREQ`), `glits` (EBU/BBC left/right identification), `sweep`, `pink` and `silence`, encoded by ffmpeg to MP3 or AAC. The source connection is made by stream-tools itself (`PUT`, falling back to `SOURCE`), so the password, read from an environment variable, stdin or a prompt, never appears on a command line. JSON output with `--json`; exit codes 0 plan shown / accepted / sent, 1 ended early, 2 refused, 3 could not connect, 4 stopped before connecting.
+- Safety for `send`, since a source connection can take over what a station's listeners hear:
+  - By default `send` only prints its plan (target, resolved addresses, port, mount, user, method, signal, codec, bitrate, duration, and whether the target is listed) and connects to nothing. `--check-only` logs in and disconnects before any audio; `--on-air` sends the signal and needs `-d`.
+  - `--check-only` and `--on-air` connect only to targets listed in a targets file that a person keeps by hand (`STREAM_TOOLS_TARGETS`, or `~/.config/stream-tools/send-targets`): one `host:port/mount` per line, with an optional label. The file and its directory must belong to you or root and not be writable by others. Anything else stops with `not_listed` and the exact line to add. `http://` to port 443 and `https://` to port 80 are refused.
+  - `--on-air` also needs the target spelled out: `--confirm host:port/mount`, or the mount typed at the prompt in a terminal. Otherwise it stops with `not_confirmed`.
+  - The host is looked up once, and every connection goes to the addresses the plan showed.
+  - The first line of output names the target, whether it is listed, and the mode. The JSON outcome has `mode`, `target`, `label`, `listed`, `targets_file`, `resolved` and `stops`.
+- A native macOS app for spot-checking a stream (`macos/`, built with `make mac`): paste a URL and watch the verdict, findings, meters, timeline, details and events live, then save the report. It runs `streamprobe` and adds no diagnostics of its own. See [macos/README.md](macos/README.md).
+- `--live-json` for the probe: newline-delimited JSON on stdout (`start`, `live` every 250 ms, `report` about once a second, `final`, `error`) for graphical front ends such as the Mac app. It runs until `-t` or Ctrl-C, and stops if nothing reads its output. Without the flag, nothing changes.
+- `--expect SIGNAL` for the probe (`tone`, `tone:FREQ` or `glits`): checks that the test signal is what listeners actually get, from when and at what level, and for GLITS whether left and right are the right way round (`ok`, `swapped`, `mono`, one channel missing). A signal that arrives once and stops while the probe listens is reported as found from when to when (`ended_at_s`); `expected_signal_intermittent` is for a signal that comes and goes. New `expect` section in the JSON report and new finding codes `expected_signal_found`, `expected_signal_missing`, `channels_swapped`, `expected_signal_mono`, `expected_signal_one_channel` and `expected_signal_intermittent` (see [docs/FINDINGS.md](docs/FINDINGS.md)). Without `--expect`, the report is unchanged.
+
+### Changed
+
+- Dependencies updated, clearing RustSec advisories in `url` and `serde_json`; `chrono`, which is no longer maintained, is replaced by `jiff`. Reports keep the same formats.
+- The project is now called **stream-tools** (the repository moved from `Hippynet/stream-quality-probe` to `Hippynet/stream-tools`; GitHub redirects the old URLs). `streamprobe` keeps working exactly as before.
+
 ## [0.1.0.1] - 2026-11-06
 
 The first public release. (`0.1.0.0` was tagged but never released: the release workflow's Linux smoke test misread a static binary's `ldd` exit status. Same code, fixed release workflow.)
@@ -25,5 +44,5 @@ The first public release. (`0.1.0.0` was tagged but never released: the release 
 - Release binaries for macOS (universal) and static Linux (x86_64 and arm64), each archive with `THIRD_PARTY_LICENSES.txt`, and an install script that verifies downloads against `SHA256SUMS`.
 - Licensed under MIT OR Apache-2.0.
 
-[Unreleased]: https://github.com/Hippynet/stream-quality-probe/compare/0.1.0.1...HEAD
+[Unreleased]: https://github.com/Hippynet/stream-tools/compare/0.1.0.1...HEAD
 [0.1.0.1]: https://github.com/Hippynet/stream-quality-probe/releases/tag/0.1.0.1

@@ -1,26 +1,28 @@
 #!/bin/sh
-# Install streamprobe from the GitHub releases of Hippynet/stream-quality-probe.
+# Install stream-tools (the `stream-tools` and `streamprobe` programs) from the
+# GitHub releases of Hippynet/stream-tools.
 #
-#   curl -fsSL https://raw.githubusercontent.com/Hippynet/stream-quality-probe/main/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/Hippynet/stream-quality-probe/main/install.sh | sh -s 0.1.0.1
+#   curl -fsSL https://raw.githubusercontent.com/Hippynet/stream-tools/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/Hippynet/stream-tools/main/install.sh | sh -s 0.1.0.1
 #   sh install.sh [VERSION]
 #
 # Downloads the build for this machine (macOS universal, Linux x86_64 or
-# Linux arm64), checks it against the release's SHA256SUMS and installs it to
-# $DEST, or else the first writable of /opt/homebrew/bin, /usr/local/bin and
-# ~/.local/bin. Needs curl or wget, tar, and sha256sum or shasum. No GitHub
-# account or token is needed.
+# Linux arm64), checks it against the release's SHA256SUMS and installs the
+# binaries in it to $DEST, or else the first writable of /opt/homebrew/bin,
+# /usr/local/bin and ~/.local/bin. Needs curl or wget, tar, and sha256sum or
+# shasum. No GitHub account or token is needed. Releases from before the
+# rename (0.1.0.x, archives named streamprobe-*) contain only streamprobe.
 #
-# streamprobe needs ffmpeg at runtime; this script tells you how to get it
+# Both programs need ffmpeg at runtime; this script tells you how to get it
 # if it's missing.
 set -eu
 
-REPO=Hippynet/stream-quality-probe
+REPO=Hippynet/stream-tools
 BASE=https://github.com/$REPO
 
 say() { printf '%s\n' "$*"; }
 die() {
-  printf 'streamprobe install: %s\n' "$*" >&2
+  printf 'stream-tools install: %s\n' "$*" >&2
   exit 1
 }
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -69,7 +71,7 @@ sha256_of() {
 ffmpeg_hint() {
   have ffmpeg && return 0
   say ""
-  say "streamprobe needs ffmpeg, which isn't on your PATH yet. To install it:"
+  say "stream-tools needs ffmpeg, which isn't on your PATH yet. To install it:"
   os_ids=""
   if [ "$(uname -s)" = Darwin ]; then
     os_ids=macos
@@ -118,20 +120,28 @@ main() {
   if [ -z "$version" ]; then
     version=$(latest_version)
   fi
-  valid_version "$version" || die "not a streamprobe version: '$version' (expected e.g. 0.1.0.0)"
+  valid_version "$version" || die "not a stream-tools version: '$version' (expected e.g. 0.1.0.0)"
 
-  tmp=$(mktemp -d 2>/dev/null || mktemp -d -t streamprobe) || die "could not create a temporary directory"
+  tmp=$(mktemp -d 2>/dev/null || mktemp -d -t stream-tools) || die "could not create a temporary directory"
   [ -d "$tmp" ] || die "could not create a temporary directory"
   trap 'rm -rf "$tmp"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
 
-  archive="streamprobe-$version-$asset.tar.gz"
-  say "Downloading streamprobe $version ($asset)..."
+  fetch "$BASE/releases/download/$version/SHA256SUMS" "$tmp/SHA256SUMS" ||
+    die "could not download SHA256SUMS for $version from $BASE/releases/tag/$version"
+  # Archives are stream-tools-*; releases from before the rename used streamprobe-*.
+  archive=""
+  for name in "stream-tools-$version-$asset.tar.gz" "streamprobe-$version-$asset.tar.gz"; do
+    if awk -v f="$name" '$2 == f || $2 == "*" f { found = 1 } END { exit !found }' "$tmp/SHA256SUMS"; then
+      archive=$name
+      break
+    fi
+  done
+  [ -n "$archive" ] || die "release $version has no $asset archive (see $BASE/releases/tag/$version)"
+  say "Downloading $archive..."
   fetch "$BASE/releases/download/$version/$archive" "$tmp/$archive" ||
     die "could not download $archive from $BASE/releases/tag/$version"
-  fetch "$BASE/releases/download/$version/SHA256SUMS" "$tmp/SHA256SUMS" ||
-    die "could not download SHA256SUMS for $version"
 
   expected=$(awk -v f="$archive" '$2 == f || $2 == "*" f { print $1 }' "$tmp/SHA256SUMS")
   printf '%s\n' "$expected" | grep -Eq '^[0-9a-f]{64}$' || die "SHA256SUMS has no single entry for $archive"
@@ -139,7 +149,15 @@ main() {
   [ "$actual" = "$expected" ] || die "checksum mismatch for $archive (expected $expected, got $actual)"
   say "Checksum OK."
 
-  tar -xzf "$tmp/$archive" -C "$tmp" streamprobe || die "could not unpack $archive"
+  mkdir "$tmp/x" || die "could not create a temporary directory"
+  tar -xzf "$tmp/$archive" -C "$tmp/x" || die "could not unpack $archive"
+  bins=""
+  for b in stream-tools streamprobe; do
+    if [ -f "$tmp/x/$b" ]; then
+      bins="$bins $b"
+    fi
+  done
+  [ -n "$bins" ] || die "$archive contains no stream-tools or streamprobe binary"
 
   if [ -z "${DEST:-}" ]; then
     for d in /opt/homebrew/bin /usr/local/bin "$HOME/.local/bin"; do
@@ -157,17 +175,18 @@ main() {
     die "can't write to $DEST (set DEST to a directory you can write to)"
   fi
 
-  # Copy then rename, so a running streamprobe is replaced cleanly.
-  cp "$tmp/streamprobe" "$DEST/.streamprobe.new.$$"
-  chmod 0755 "$DEST/.streamprobe.new.$$"
-  mv -f "$DEST/.streamprobe.new.$$" "$DEST/streamprobe"
-  # The macOS build is ad-hoc signed, not notarised: clear the quarantine flag if set.
-  if [ "$os" = Darwin ] && have xattr; then
-    xattr -d com.apple.quarantine "$DEST/streamprobe" 2>/dev/null || true
-  fi
-
-  installed=$("$DEST/streamprobe" --version 2>&1) || die "installed to $DEST/streamprobe, but it doesn't run: $installed"
-  say "Installed $installed to $DEST/streamprobe"
+  for b in $bins; do
+    # Copy then rename, so a running copy is replaced cleanly.
+    cp "$tmp/x/$b" "$DEST/.$b.new.$$"
+    chmod 0755 "$DEST/.$b.new.$$"
+    mv -f "$DEST/.$b.new.$$" "$DEST/$b"
+    # The macOS build is ad-hoc signed, not notarised: clear the quarantine flag if set.
+    if [ "$os" = Darwin ] && have xattr; then
+      xattr -d com.apple.quarantine "$DEST/$b" 2>/dev/null || true
+    fi
+    installed=$("$DEST/$b" --version 2>&1) || die "installed to $DEST/$b, but it doesn't run: $installed"
+    say "Installed $installed to $DEST/$b"
+  done
   case ":$PATH:" in
     *":$DEST:"*) ;;
     *) say "Note: $DEST is not on your PATH. Add it, e.g.: export PATH=\"$DEST:\$PATH\"" ;;

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Write THIRD_PARTY_LICENSES.txt for the Rust crates streamprobe is built from.
+"""Write THIRD_PARTY_LICENSES.txt for the Rust crates stream-tools is built from.
 
     python3 scripts/third_party_licenses.py --target x86_64-unknown-linux-musl
     python3 scripts/third_party_licenses.py --target aarch64-apple-darwin \\
         --target x86_64-apple-darwin -o dist/THIRD_PARTY_LICENSES.txt
 
 For each --target it runs `cargo metadata --locked --filter-platform TARGET`,
-walks the resolved dependency graph from the streamprobe package along normal
+walks the resolved dependency graph from the stream-tools package along normal
 dependency edges (dev- and build-script-only dependencies are skipped), and
 takes the union over all targets. For every crate it copies the licence files
 that ship next to its Cargo.toml (LICENSE*, LICENCE*, COPYING*, NOTICE*,
@@ -28,7 +28,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT_PACKAGE = "streamprobe"
+ROOT_PACKAGE = "stream-tools"
 HERE = Path(__file__).resolve().parent
 MANIFEST = HERE.parent / "Cargo.toml"
 FALLBACK_DIR = HERE / "license-fallbacks"
@@ -222,8 +222,9 @@ def main():
         "THIRD-PARTY LICENCES",
         RULE,
         "",
-        f"streamprobe {root_version} is licensed under MIT OR Apache-2.0 (see LICENSE-MIT",
-        "and LICENSE-APACHE). It is built from the Rust crates listed below, for:",
+        f"stream-tools {root_version} (the stream-tools and streamprobe programs) is licensed",
+        "under MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE). It is built from",
+        "the Rust crates listed below, for:",
         "",
         *(f"    {t}" for t in targets),
         "",
@@ -231,8 +232,8 @@ def main():
         "licence text is printed once, followed by the crates and files it came",
         "from; the numbers in the list below point to those texts.",
         "",
-        "ffmpeg and ffprobe are not part of streamprobe. They are separate programs",
-        "that you install yourself, and streamprobe runs them as external processes.",
+        "ffmpeg and ffprobe are not part of stream-tools. They are separate programs",
+        "that you install yourself, and stream-tools runs them as external processes.",
         "",
         "",
         f"CRATES ({len(rows)})",

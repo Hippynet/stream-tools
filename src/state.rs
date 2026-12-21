@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Local};
+use jiff::{SignedDuration, ZonedDateTime};
 use serde_json::Value;
 
 use crate::frames::FrameScan;
@@ -180,7 +180,7 @@ pub struct Current {
 pub struct State {
     pub url: String,
     pub final_url: String,
-    pub started_wall: DateTime<Local>,
+    pub started_wall: ZonedDateTime,
     pub events: Vec<Event>,
     pub buckets: Vec<Bucket>,
 
@@ -276,6 +276,9 @@ pub struct State {
     pub buffer_min: Option<f64>,
     pub underruns: u32,
     pub rt_window: VecDeque<(f64, f64)>,
+
+    // --expect: the test signal we're listening for, and what we found
+    pub expect: Option<crate::expect::ExpectState>,
 }
 
 impl State {
@@ -349,12 +352,14 @@ impl State {
         Some(self.audio_bytes_total as f64 * 8.0 / 1000.0 / self.audio_sec)
     }
 
-    pub fn wall(&self, t: f64) -> DateTime<Local> {
-        self.started_wall + chrono::Duration::milliseconds((t * 1000.0) as i64)
+    pub fn wall(&self, t: f64) -> ZonedDateTime {
+        self.started_wall
+            .checked_add(SignedDuration::from_millis((t * 1000.0) as i64))
+            .unwrap_or_else(|_| self.started_wall.clone())
     }
 
     pub fn hms(&self, t: f64) -> String {
-        self.wall(t).format("%H:%M:%S").to_string()
+        self.wall(t).strftime("%H:%M:%S").to_string()
     }
 }
 
@@ -419,7 +424,7 @@ impl Shared {
         let st = State {
             url: url.to_string(),
             final_url: url.to_string(),
-            started_wall: Local::now(),
+            started_wall: ZonedDateTime::now(),
             tpk_max: -200.0,
             peak_max: -200.0,
             ..Default::default()
