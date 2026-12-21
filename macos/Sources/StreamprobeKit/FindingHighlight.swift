@@ -48,6 +48,8 @@ public struct FindingHighlight: Sendable, Equatable {
         }
 
         switch code {
+        case "expected_signal_found", "expected_signal_intermittent":
+            return .init(row: .level, ranges: paired("expected_signal_found", ends: ["expected_signal_lost"]))
         case "stall": return .init(row: .delivery, ranges: paired("stall", ends: ["stall_end"]))
         case "dead_air": return .init(row: .level, ranges: paired("dead_air", ends: ["dead_air_end"]))
         case "out_of_phase", "mono_content":

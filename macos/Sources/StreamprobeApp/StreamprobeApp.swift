@@ -6,11 +6,15 @@ import SwiftUI
 struct StreamprobeApp: App {
     init() {
         // `swift run` starts us as a plain process: make it a proper foreground app.
-        NSApplication.shared.setActivationPolicy(.regular)
-        DispatchQueue.main.async { NSApplication.shared.activate() }
         #if DEBUG
         DispatchQueue.main.async { DebugHooks.startSnapshots() }
+        // A scripted run for pictures stays behind whatever the person is doing.
+        let toFront = !DebugHooks.isSnapshotting
+        #else
+        let toFront = true
         #endif
+        NSApplication.shared.setActivationPolicy(toFront ? .regular : .accessory)
+        if toFront { DispatchQueue.main.async { NSApplication.shared.activate() } }
     }
 
     var body: some Scene {

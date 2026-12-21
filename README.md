@@ -325,6 +325,8 @@ One limit applies to HLS: ffmpeg fetches the playlist and segments itself. strea
 
 ## Mac app (local build)
 
+![The Mac app checking a test stream: verdict, findings, meters and timeline](docs/images/mac-app.png)
+
 `macos/` holds a native macOS app for spot-checks: paste a stream URL, press Check, watch the levels, stereo state and timeline live, and read the verdict in the sidebar. Select a finding to see what it means, what to check, and when it happened on the timeline. It runs this `streamprobe` with `--live-json`, so its findings are the CLI's findings.
 
 It needs macOS 14 or later, Xcode (it doesn't change `xcode-select`), Rust and ffmpeg from Homebrew:

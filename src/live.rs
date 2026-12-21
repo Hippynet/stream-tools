@@ -10,7 +10,7 @@ use std::io::Write;
 use serde_json::{json, Value};
 
 use crate::findings::{findings, overall};
-use crate::report::json_report;
+use crate::report::{expect_json, json_report};
 use crate::state::*;
 use crate::ui::{self, Pal};
 
@@ -34,7 +34,7 @@ pub fn live_line(st: &State, now: f64, seen_events: u64) -> Value {
         })
         .collect();
     let previous = st.titles.len().checked_sub(2).map(|i| st.titles[i].1.clone());
-    json!({
+    let mut line = json!({
         "type": "live",
         "elapsed_s": round(now, 1),
         "phase": if alive { "live" } else { "down" },
@@ -79,7 +79,12 @@ pub fn live_line(st: &State, now: f64, seen_events: u64) -> Value {
         "findings": fs.iter().map(|f| json!({"level": f.level.as_str(), "code": f.code, "message": f.msg})).collect::<Vec<_>>(),
         "events": events,
         "events_total": st.events_total,
-    })
+    });
+    // as in the report: only with --expect
+    if let Some(e) = &st.expect {
+        line["expect"] = expect_json(e);
+    }
+    line
 }
 
 pub fn report_line(st: &State, now: f64) -> Value {
@@ -132,6 +137,16 @@ mod tests {
             .iter()
             .map(|f| f["code"].as_str().unwrap().to_string())
             .collect()
+    }
+
+    #[test]
+    fn the_live_line_has_the_expected_signal_only_with_expect() {
+        let mut st = base();
+        assert!(live_line(&st, 1.0, 0).get("expect").is_none());
+        st.expect = Some(crate::expect::ExpectState::new(crate::signal::Signal::Glits));
+        let line = live_line(&st, 1.0, 0);
+        assert_eq!(line["expect"]["signal"], "glits");
+        assert_eq!(line["expect"]["found"], false);
     }
 
     #[test]

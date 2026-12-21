@@ -12,13 +12,14 @@ struct SidebarView: View {
             VerdictBadge(session: session)
                 .padding(.horizontal, 10)
                 .padding(.top, 8)
+                .padding(.bottom, 6)
             List(selection: $selection) {
                 ForEach(groups, id: \.0) { level, name in
                     let items = session.findings.filter { $0.level == level }
                     if !items.isEmpty {
                         Section(name) {
                             ForEach(Array(items.enumerated()), id: \.offset) { _, f in
-                                FindingRow(finding: f).tag(f.code)
+                                FindingRow(finding: f, isSelected: selection == f.code).tag(f.code)
                             }
                         }
                     }
@@ -35,10 +36,11 @@ struct SidebarView: View {
 
 struct FindingRow: View {
     let finding: Finding
+    let isSelected: Bool
 
     var body: some View {
         Label {
-            untrusted(finding.message).lineLimit(3)
+            untrusted(finding.message).lineLimit(isSelected ? nil : 3)
         } icon: {
             Image(systemName: finding.level.symbol).foregroundStyle(finding.level.color)
         }
@@ -52,16 +54,19 @@ struct ExplanationPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            untrusted(finding.message).font(.callout.weight(.semibold))
-            Text(verbatim: finding.code).font(.caption.monospaced()).foregroundStyle(.secondary)
+            // the finding itself is in the selected row above: here, what it means
             if let e = explanation {
+                Text("What it means").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 Text(verbatim: e.meaning.prefix(1).uppercased() + e.meaning.dropFirst() + ".")
                     .font(.callout)
                 if !e.check.isEmpty {
                     Text("What to check").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 2)
                     Text(verbatim: e.check.prefix(1).uppercased() + e.check.dropFirst() + ".").font(.callout)
                 }
+            } else {
+                Text("No explanation for this one yet.").font(.callout).foregroundStyle(.secondary)
             }
+            Text(verbatim: finding.code).font(.caption.monospaced()).foregroundStyle(.tertiary)
         }
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)

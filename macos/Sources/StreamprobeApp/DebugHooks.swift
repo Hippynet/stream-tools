@@ -1,17 +1,22 @@
 #if DEBUG
 import AppKit
+import StreamprobeKit
 import SwiftUI
 
 /// Development only (not in release builds): lets a script see the app without
 /// screen-recording permission or clicks.
 ///   STREAMPROBE_SNAPSHOT=/dir   write /dir/window-<n>.png of the key window every 5 s
 ///   STREAMPROBE_SELECT=code     pre-select that finding in the sidebar
+///   STREAMPROBE_EXPECT=glits   expect that test signal (tone, glits)
 ///   STREAMPROBE_TAB=details     start on that tab (live, details, events)
 @MainActor
 enum DebugHooks {
     static let env = ProcessInfo.processInfo.environment
     static var select: String? { env["STREAMPROBE_SELECT"] }
     static var tab: DetailTab? { env["STREAMPROBE_TAB"].flatMap { t in DetailTab.allCases.first { $0.rawValue.lowercased() == t } } }
+
+    static var expect: TestSignal? { env["STREAMPROBE_EXPECT"].flatMap(TestSignal.init) }
+    static var isSnapshotting: Bool { env["STREAMPROBE_SNAPSHOT"] != nil }
 
     static func startSnapshots() {
         guard let dir = env["STREAMPROBE_SNAPSHOT"] else { return }

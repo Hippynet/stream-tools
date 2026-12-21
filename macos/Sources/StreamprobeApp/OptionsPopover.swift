@@ -1,3 +1,4 @@
+import StreamprobeKit
 import SwiftUI
 
 struct CheckOptions: Equatable {
@@ -6,6 +7,17 @@ struct CheckOptions: Equatable {
     var customMinutes = 15
     var insecure = false
     var allowInternal = false
+    var expect: TestSignal?
+
+    /// What's been changed from the defaults, in words, for the toolbar.
+    var summary: [String] {
+        var s: [String] = []
+        if let expect { s.append("Expecting \(expect.name)") }
+        if let d = durationS { s.append(d < 60 ? "\(d) s" : "\(d / 60) min") }
+        if insecure { s.append("Bad TLS allowed") }
+        if allowInternal { s.append("Internal allowed") }
+        return s
+    }
 
     var durationS: Int? {
         guard let d = duration else { return nil }
@@ -30,6 +42,11 @@ struct OptionsPopover: View {
             if options.duration == -1 {
                 Stepper("\(options.customMinutes) minutes", value: $options.customMinutes, in: 1...720)
             }
+            Picker("Expect a test signal", selection: $options.expect) {
+                Text("None").tag(TestSignal?.none)
+                ForEach(TestSignal.allCases) { Text($0.name).tag(TestSignal?.some($0)) }
+            }
+            .help("Check that a tone or GLITS sent to the station is what listeners get.")
             Toggle("Ignore bad TLS certificate", isOn: $options.insecure)
                 .help("Carry on past an invalid certificate. The problem is still reported.")
             Toggle("Allow internal addresses", isOn: $options.allowInternal)

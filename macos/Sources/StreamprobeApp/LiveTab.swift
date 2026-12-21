@@ -9,6 +9,10 @@ struct LiveTab: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 let live = session.live
+                StationHeader(report: session.report, nowPlaying: live?.nowPlaying)
+                if let signal = session.request?.expect {
+                    TestSignalCard(expected: live?.expect, signal: signal)
+                }
                 Grid(horizontalSpacing: 12, verticalSpacing: 12) {
                     GridRow {
                         Card("Levels") { levels(live) }.gridCellColumns(2)
@@ -29,9 +33,9 @@ struct LiveTab: View {
                             .frame(maxWidth: .infinity, minHeight: 120)
                     }
                 }
-                Card("Now playing") { nowPlaying(live?.nowPlaying) }
             }
-            .padding(16)
+            .padding([.horizontal, .bottom], 16)
+            .padding(.top, 2)
         }
     }
 
@@ -65,7 +69,9 @@ struct LiveTab: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(Palette.stereoName(s?.state))
                 .font(.title3.weight(.semibold))
-                .foregroundStyle(s?.state == nil ? .secondary : Palette.stereo(s?.state))
+                // a tone is the same on both channels by design: no warning colour for it
+                .foregroundStyle(s?.state == nil || (session.request?.expect != nil && s?.state == "mono_content")
+                    ? .secondary : Palette.stereo(s?.state))
             Small([("Correlation", s?.correlation.map { String(format: "%+.3f", $0) } ?? "—"),
                    ("Side/mid", db(s?.sideDb, "dB"))])
         }
@@ -91,20 +97,53 @@ struct LiveTab: View {
                     ("Decode errors", q?.decodeErrors, (q?.decodeErrors ?? 0) > 0)])
         }
     }
+}
 
-    @ViewBuilder private func nowPlaying(_ n: LiveSnapshot.NowPlaying?) -> some View {
-        if let title = n?.title {
-            VStack(alignment: .leading, spacing: 3) {
-                untrusted(title).font(.title3.weight(.medium)).foregroundStyle(.purple).textSelection(.enabled)
-                HStack(spacing: 12) {
-                    if let s = n?.sinceS { Text("since \(clock(s)) into the check") }
-                    if let p = n?.previous { Text("previous: ") + untrusted(p) }
-                }
-                .font(.caption).foregroundStyle(.secondary)
+/// Which station this is, in what format, and what it says is playing. All of it
+/// comes from the server, so it's shown verbatim.
+struct StationHeader: View {
+    let report: ProbeReport?
+    let nowPlaying: LiveSnapshot.NowPlaying?
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 24) {
+            VStack(alignment: .leading, spacing: 2) {
+                untrusted(name ?? "Unnamed station").font(.title3.weight(.semibold)).lineLimit(1)
+                    .foregroundStyle(name == nil ? .secondary : .primary)
+                untrusted(format).font(.callout).foregroundStyle(.secondary)
             }
-        } else {
-            Text("No title").foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            VStack(alignment: .trailing, spacing: 2) {
+                if let title = nowPlaying?.title {
+                    Label { untrusted(title).lineLimit(2) } icon: { Image(systemName: "music.note") }
+                        .font(.body.weight(.medium)).textSelection(.enabled)
+                        .help(Text(verbatim: title))
+                    HStack(spacing: 10) {
+                        if let s = nowPlaying?.sinceS { Text("since \(clock(s))") }
+                        if let p = nowPlaying?.previous { Text("before: ") + untrusted(p) }
+                    }
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                } else {
+                    Text("No now-playing title").foregroundStyle(.secondary)
+                }
+            }
+            .multilineTextAlignment(.trailing)
         }
+        .padding(.horizontal, 2)
+    }
+
+    private var name: String? {
+        report?.headers["icy-name"]?.displayString.trimmingCharacters(in: .whitespaces).nilIfEmpty
+    }
+
+    private var format: String {
+        guard let f = report?.format else { return "Reading the format…" }
+        let rate = f["sample_rate"]?.numberValue.map { String(format: "%g kHz", $0 / 1000) }
+        let kbps = (f["measured_kbps"]?.numberValue ?? f["declared_kbps"]?.numberValue)
+            .map { String(format: "%.0f kb/s", $0) }
+        let parts = [f["codec"]?.displayString.uppercased(), kbps, rate, f["channel_layout"]?.displayString]
+        let known = parts.compactMap { $0?.nilIfEmpty }
+        return known.isEmpty ? "Format not known yet" : known.joined(separator: " · ")
     }
 }
 
