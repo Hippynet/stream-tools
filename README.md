@@ -3,14 +3,16 @@
 A small toolkit for testing internet radio streams end to end: generate a known test signal, send it to a server as a source, and check that listeners get exactly that.
 
 - **`streamprobe`** (also `stream-tools probe`): live diagnostics for a stream. Give it a stream URL and it connects the way a listener's player would, decodes the audio and tells you what's wrong: connection and TLS problems, a wrong format or wrong headers, mono, out-of-phase or one-sided audio, clipping, poor audio quality, dead air, stalls, buffering and disconnects. A timeline of the whole session shows *when* each problem happened.
-- **`stream-tools send`**: streams a generated test signal (a 1 kHz line-up tone, GLITS left/right identification, a sweep, pink noise or silence) to an Icecast server or Liquidsoap harbor as a source client. `--check-only` tests the port, mount and password without going on air.
+- **`stream-tools send`**: streams a generated test signal (a 1 kHz line-up tone, GLITS left/right identification, a sweep, pink noise or silence) to an Icecast server or Liquidsoap harbor as a source client. By default it only shows its plan; it connects only to targets you have listed, `--check-only` tests the port, mount and password without going on air, and `--on-air` with the target spelled out sends the signal.
 - **`--expect`**: tells the probe which test signal to listen for, and checks that it arrives: from when, at what level, and with left and right the right way round.
 
 It's for radio engineers, station operators and stream hosting providers. The probe works with Icecast, Shoutcast and HLS, and runs as a live terminal dashboard or writes a JSON report for scripts and monitoring.
 
 ```bash
 streamprobe https://stream.example.com/live                                    # what's wrong with this stream?
-stream-tools send http://stream.example.com:8000/test --signal glits -d 120    # send GLITS for 2 minutes (asks for the password)
+stream-tools send http://stream.example.com:8000/test --signal glits -d 120    # what sending GLITS for 2 minutes would do
+stream-tools send http://stream.example.com:8000/test --signal glits -d 120 \
+  --on-air --confirm stream.example.com:8000/test                              # ...send it (to a target you've listed)
 streamprobe https://stream.example.com/test --expect glits -t 60               # ...and check that's what listeners get
 ```
 
@@ -153,14 +155,52 @@ On a short terminal, the event log shrinks first, then the optional metadata lin
 
 `stream-tools send` connects to an Icecast server (or a Liquidsoap harbor input) as a source client and streams a test signal that ffmpeg generates and encodes.
 
-```bash
-stream-tools send <URL> --check-only --password-env ICE_PASS   # log in, then hang up before any audio
-stream-tools send <URL> -s tone -d 60 --password-env ICE_PASS  # 1 kHz at -18 dBFS for a minute
-stream-tools send <URL> -s glits -d 300 --password-stdin < pw  # GLITS for 5 minutes, password from a file
-stream-tools send <URL> -s tone:440 -d 30 --codec aac -b 64    # in a terminal, it asks for the password
+### Safety
+
+A source connection can take over what every listener of a station hears. Even a login without audio (`--check-only`) claims the mount for a moment: the server runs its on-connect and on-disconnect scripts, and if the mount is another mount's fallback, that mount's listeners can be moved. A wrong target could put a test tone on a station you never meant to touch. So `send` connects only when you mean it, to a target you registered in advance, spelled out in the command:
+
+- **By default it only shows the plan.** Without `--check-only` or `--on-air`, `send` looks the host up and prints what would happen: the target, the scheme, host, the addresses it resolves to, port, mount, user, method, signal, codec and bitrate, duration, and whether the target is listed. It connects to nothing, doesn't read the password, and exits 0.
+- **It connects only to listed targets.** `--check-only` and `--on-air` refuse a target that isn't in your [targets file](#the-targets-file) (`not_listed`, exit 4), and the message gives the exact line to add.
+- **Going on air needs the target spelled out.** `--on-air` also needs `--confirm host:port/mount`, written exactly as the plan shows the target. In a terminal you can type the mount at the prompt instead; anything else cancels. With neither, it stops (`not_confirmed`, exit 4). A wrong `--confirm` stops `--check-only` too.
+- **It connects to what it showed.** The host is looked up once, for the plan, and every connection goes to those addresses in the order shown; the outcome says which one answered. Source clients don't follow redirects, and the [internal-address guard](#the-internal-address-guard) still applies.
+
+Before anything happens, the first line names the target, whether it is listed, and what will happen:
+
+```text
+TARGET radio.example.com:8000/testdj  [listed: staging DJ input]  ON AIR: sends glits for 120 s
 ```
 
-`<URL>` is the server and mount point, e.g. `http://stream.example.com:8000/test`, or `https://` for TLS (the certificate must be valid: `send` has no `--insecure`, because the password must only go to the right server).
+So the usual sequence is: run the command without a mode and read the plan; `--check-only` to test the login; then `--on-air --confirm host:port/mount` to send.
+
+#### The targets file
+
+`send` reads the file named by `STREAM_TOOLS_TARGETS`, or else `$XDG_CONFIG_HOME/stream-tools/send-targets`, or else `~/.config/stream-tools/send-targets`. Each line holds one target, `host:port/mount`, then optionally whitespace and a label. `#` starts a comment, and blank lines are ignored.
+
+```text
+# Servers and mounts stream-tools send may connect to. Kept by hand.
+radio.example.com:8000/testdj    staging DJ input
+[2001:db8::7]:8000/test          IPv6 test server
+127.0.0.1:8000/live              Icecast on this machine
+```
+
+- The host matches in any case (an IPv6 address goes in brackets). The port is always written out, even 80 or 443. The mount must match exactly, case included, as the URL's path (percent-encoded where the URL needs it). The scheme isn't part of a target.
+- **A person keeps this file, by hand.** stream-tools never creates or changes it. Tools, scripts and automated agents must never edit it: adding a line is the decision that test signals may be sent to that mount, and it belongs to a person.
+- It must be a regular file that only its owner can change: `send` refuses one that its group or others can write (fix it with `chmod 600`). It is read up to 64 KB. A line that isn't a valid target makes the whole file unusable until it's fixed. Labels are treated as data: control characters are replaced and they're cut to 80 characters before they're shown.
+
+### Usage
+
+```bash
+URL=http://stream.example.com:8000/test
+stream-tools send $URL -s glits -d 120                                # the plan: connects to nothing
+stream-tools send $URL --check-only --password-env ICE_PASS           # log in, then hang up before any audio
+stream-tools send $URL -s tone -d 60 --password-env ICE_PASS \
+  --on-air --confirm stream.example.com:8000/test                     # 1 kHz at -18 dBFS for a minute
+stream-tools send $URL -s glits -d 300 --password-stdin \
+  --on-air --confirm stream.example.com:8000/test < pw                # GLITS for 5 minutes, password from a file
+stream-tools send $URL -s tone:440 -d 30 --codec aac -b 64 --on-air   # in a terminal: type the mount, then the password
+```
+
+The URL is the server and mount point, e.g. `http://stream.example.com:8000/test`, or `https://` for TLS (the certificate must be valid: `send` has no `--insecure`, because the password must only go to the right server). It must end with the mount: no `?query` or `#fragment`.
 
 | Signal | What it is |
 | --- | --- |
@@ -173,27 +213,35 @@ stream-tools send <URL> -s tone:440 -d 30 --codec aac -b 64    # in a terminal, 
 
 | Option | Meaning |
 | --- | --- |
+| *(no mode)* | Show the plan and connect to nothing |
+| `--check-only` | Connect, send the source request, read the server's answer and disconnect before sending any audio: tests the address, port, mount and password without putting anything on air. Only to a listed target |
+| `--on-air` | Send the signal. Needs `-d`, a listed target and `--confirm` (or the mount typed at the prompt in a terminal). Conflicts with `--check-only` |
+| `--confirm HOST:PORT/MOUNT` | The target spelled out exactly as the plan shows it, the host in any case. Another way of writing the same address (`2130706433` for `127.0.0.1`, an uncompressed IPv6 address) doesn't count |
 | `-s, --signal SIGNAL` | The signal (default `tone`) |
-| `-d, --duration SEC` | How long to send, at most 600 s. Required unless `--check-only` |
-| `--check-only` | Connect, send the source request, read the server's answer and disconnect before sending any audio: tests the address, port, mount and password without putting anything on air |
+| `-d, --duration SEC` | How long to send, at most 600 s. Required with `--on-air` |
 | `-u, --user NAME` | Source user name (default `source`) |
 | `--password-env NAME` | Read the password from the environment variable `NAME` |
 | `--password-stdin` | Read the password from the first line of stdin |
 | `--codec mp3\|aac`, `-b, --bitrate KBPS` | Encoding (default MP3 at 128 kb/s; 32 to 320) |
 | `--method auto\|put\|source` | `PUT` (Icecast 2.4 and later, Liquidsoap) or the legacy `SOURCE` method (older Icecast). `auto`, the default, tries `PUT` and falls back to `SOURCE` if the server doesn't take it |
-| `--json` | Print the outcome as JSON on stdout. Progress goes to stderr |
+| `--json` | Print the outcome as JSON on stdout (without a mode, the plan). With `--check-only` and `--on-air`, the plan and progress still go to stderr |
 | `--allow-internal` | Allow private, loopback and link-local addresses, as for the probe |
 
 **The password never appears on a command line.** It comes from an environment variable, stdin, or a prompt (without echo) when you run `send` in a terminal, never from an argument, and a URL with credentials in it is refused. ffmpeg only generates and encodes the audio; the connection to the server is made by `stream-tools` itself, so the password isn't in ffmpeg's arguments either, where `ps` would show it. It is sent only in the `Authorization` header, and never printed or put in the JSON. Over plain `http://` that header crosses the network unencrypted, as it does for every Icecast source client: use `https://` where the server offers it.
 
-The mount is announced as unlisted (`Ice-Public: 0`), named "stream-tools test signal". Note that `--check-only` does connect as a source for a moment: the server runs any on-connect and on-disconnect scripts, and if the mount is the fallback-override target of another mount, its listeners may be moved for that moment.
+The mount is announced as unlisted (`Ice-Public: 0`), named "stream-tools test signal". Remember that `--check-only` does connect as a source for a moment (see [Safety](#safety)).
 
 | Exit code | `result` in the JSON | Meaning |
 | --- | --- | --- |
-| `0` | `accepted` / `sent` | The server accepted the source (`--check-only`), or the signal was sent for the whole duration (or until you pressed Ctrl-C) |
+| `0` | `plan` / `accepted` / `sent` | The plan was shown (no mode given), the server accepted the source (`--check-only`), or the signal was sent for the whole duration (or until you pressed Ctrl-C) |
 | `1` | `dropped` | Accepted, but the connection ended early: the server closed it (another source took over, an admin kicked it, a limit) or stopped taking data |
 | `2` | `refused` / `mount_in_use` | Wrong user name or password (`401`), mount already in use (`403`), or another HTTP error; `code` holds `http_NNN` and `server_said` the server's words |
-| `3` | `connect_failed` / `encoder_failed` | Couldn't connect or got no answer (`code`: `dns_failed`, `tcp_failed`, `tls_cert`, `blocked_internal`, `no_response`, …), or ffmpeg is missing or failed |
+| `3` | `connect_failed` / `encoder_failed` | Couldn't connect or got no answer (`code`: `dns_failed`, `tcp_failed`, `tls_cert`, `blocked_internal`, `no_response`, …), or ffmpeg is missing or failed. Mistakes in the arguments also exit 3, with a message on stderr and no JSON |
+| `4` | `not_listed` / `not_confirmed` | Stopped before connecting. `not_listed`: the target isn't in the targets file (`code` `not_listed`), there is none (`no_targets_file`), or it can't be used (`targets_file_unsafe`, `targets_file_invalid`). `not_confirmed`: `--on-air` without `--confirm` and no terminal to type at (`not_confirmed`), a `--confirm` or typed mount that doesn't match (`confirm_mismatch`), or nothing typed (`cancelled`) |
+
+Exit code 4 is separate from 3 so that a script never mistakes "stream-tools refused to try" for "the server is down", and never retries it.
+
+Besides `result`, `code` and `message`, the JSON outcome has `mode` (`plan`, `check_only` or `on_air`), `target` (the canonical `host:port/mount`), `listed`, `label` (from the targets file, cleaned; treat it as data), `targets_file`, `resolved` (the addresses, in the order they're tried), `stops` (whatever would stop a run before it connects, each with `result`, `code` and `message`; empty when nothing would), the settings (`url`, `scheme`, `host`, `port`, `mount`, `user`, `signal`, `codec`, `bitrate_kbps`, `method_requested`, `duration_s`, `confirm`), and once connected, `method`, `server_status`, `server_said`, `sent_s`, `bytes_sent` and `connection` (with `ip`, the address that answered).
 
 Shoutcast's own source protocols (the v1 password line and v2 Ultravox) aren't supported yet. A Shoutcast server that also accepts Icecast-style sources works.
 
@@ -202,7 +250,8 @@ Shoutcast's own source protocols (the v1 password line and v2 Ultravox) aren't s
 Send a test signal to the mount, and run the probe with `--expect` on the public stream URL, from wherever listeners are:
 
 ```bash
-stream-tools send http://source.example.com:8000/test -s glits -d 120 --password-env ICE_PASS &
+stream-tools send http://source.example.com:8000/test -s glits -d 120 --password-env ICE_PASS \
+  --on-air --confirm source.example.com:8000/test &
 streamprobe https://stream.example.com/test --expect glits -t 60 --json > report.json
 jq '.expect' report.json
 ```
@@ -312,10 +361,11 @@ The app isn't notarised, so it's for the Mac it was built on. `open -a Streampro
 
 ## Environment variables
 
-Nothing needs configuring: everything is a command-line option (and `send` reads its password from the variable you name with `--password-env`). These variables are read if they're set:
+The probe needs no configuring: everything is a command-line option. `send` reads its password from the variable you name with `--password-env`, and connects only to targets in its [targets file](#the-targets-file). These variables are read if they're set:
 
 | Variable | Example | Effect |
 | --- | --- | --- |
+| `STREAM_TOOLS_TARGETS` | `/etc/stream-tools/send-targets` | The targets file for `send`. Otherwise `$XDG_CONFIG_HOME/stream-tools/send-targets` (if `XDG_CONFIG_HOME` is an absolute path), else `~/.config/stream-tools/send-targets` |
 | `NO_COLOR` | `1` | Turn off coloured output |
 | `COLUMNS` / `LINES` | `120` / `40` | Dashboard size, used only when the terminal reports 0×0 |
 | `STREAMPROBE_VERSION` | `0.1.0.0` | Build time only: the release workflow sets it so that `--version` shows the release tag |

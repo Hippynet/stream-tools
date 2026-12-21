@@ -10,7 +10,7 @@ Fixes are released as a new version: see the [releases page](https://github.com/
 
 ## Threat model
 
-The probe's job is to connect to servers you don't control and examine whatever they send. Treat every stream as hostile. `send` connects to a server as a source and holds a password. These are the things we defend against, and the places where you have a part to play.
+The probe's job is to connect to servers you don't control and examine whatever they send. Treat every stream as hostile. `send` connects to a server as a source and holds a password, and a source connection can change what a station's listeners hear. These are the things we defend against, and the places where you have a part to play.
 
 ### Untrusted servers and media
 
@@ -27,6 +27,17 @@ It allows internal addresses only when you ask: with `--allow-internal`, or when
 ffprobe never opens a connection of its own: it reads bytes streamprobe already received. When ffmpeg or ffprobe read our pipe, they are limited to `-protocol_whitelist pipe`, so stream bytes that look like a playlist or manifest (HLS, DASH, concat) can't make them open anything. A way around the guard is a vulnerability: please report it.
 
 **Known limitation: HLS.** For an HLS stream, ffmpeg fetches the playlist and its segments itself. Before handing it over, streamprobe checks every host the playlist lists, including key and media URIs, against the guard. For a master playlist it also fetches the first variant playlists through its own guarded client and checks their hosts. Non-HTTP URLs are refused. What isn't re-checked is anything that changes after that check: a live playlist that later lists new hosts, or a DNS answer or redirect that differs when ffmpeg fetches the same URL. So a hostile HLS stream can still make ffmpeg request an internal address. ffmpeg and ffprobe are restricted to `-protocol_whitelist http,https,tcp,tls,crypto` (no `file:`, `pipe:` or `concat:`), and nothing ffmpeg fetches reaches the report except decoded audio and decoder error lines. If that matters in your environment, don't probe untrusted HLS URLs from inside a sensitive network.
+
+### Sending to the wrong target (`send`)
+
+A source connection to a live station's mount can take over what every listener hears, and even `--check-only` claims the mount for a moment (on-connect scripts run, and a fallback can move listeners). A typo in a URL, a copied command, or a script or agent working from the wrong notes must not be able to put a test signal on someone's station. So:
+
+- Without `--check-only` or `--on-air`, `send` only prints its plan. The plan makes no connection: its only network traffic is the DNS lookup of the target's host. It doesn't read the password.
+- `--check-only` and `--on-air` connect only to a target listed in the targets file (`STREAM_TOOLS_TARGETS`, else `$XDG_CONFIG_HOME/stream-tools/send-targets`, else `~/.config/stream-tools/send-targets`). A target is `host:port/mount`: the host compared in lower case after the same canonicalisation as the URL's, the port always explicit, and the mount compared byte for byte with the request line's. The file must be a regular file that its group and others can't write; it is read up to 64 KB, a malformed line makes it unusable, and stream-tools never creates or changes it. Labels are cleaned and capped like server text before they're shown.
+- `--on-air` also needs the target spelled out on the command line (`--confirm host:port/mount`, written exactly as the plan shows it, so the command says plainly where it sends) or, in a terminal, the mount typed at a prompt.
+- The host is looked up once. The plan shows the addresses, and every connection, including the `SOURCE` fallback, goes only to them, so a DNS change between the plan and the connection can't redirect it. Source clients don't follow redirects. The internal-address guard applies as for the probe.
+
+What this does not protect against: the list guards against mistakes, not against someone who can already act as you. Anyone (or anything) that can write the targets file, set `STREAM_TOOLS_TARGETS`, or run commands as you can list a target and go on air. Keep the file private, don't let tools or agents edit it, and keep the targets in it to mounts that are safe to send test signals to. It also can't tell whether a listed mount is the one you meant today: a listed host name whose DNS now points somewhere else is still "listed". The plan shows the resolved addresses, so read them before you go on air.
 
 ### Source passwords (`send`)
 
