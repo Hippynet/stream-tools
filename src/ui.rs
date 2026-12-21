@@ -462,8 +462,10 @@ pub fn expect_line(e: &ExpectState, p: Pal) -> String {
         Some(s) => (p.red(), s.code().replace('_', " ").to_uppercase()),
     };
     let mut t = format!("{}: {col}{}{state}{r}", describe(e.signal), p.bold());
-    if let Some(at) = e.found_at {
-        t += &format!("   found {at:.1}s after the start");
+    match (e.found_at, e.ended_at()) {
+        (Some(at), Some(end)) => t += &format!("   found {at:.1}s to {end:.1}s after the start"),
+        (Some(at), None) => t += &format!("   found {at:.1}s after the start"),
+        _ => {}
     }
     match (e.level_db(0), e.level_db(1)) {
         (Some(l), Some(rr)) => t += &format!("   level L {l:.1} / R {rr:.1} dBFS"),
@@ -472,7 +474,7 @@ pub fn expect_line(e: &ExpectState, p: Pal) -> String {
         _ => {}
     }
     if let Some(pct) = e.present_pct() {
-        t += &format!("   present {pct:.0}% since");
+        t += &format!("   present {pct:.0}% of that time");
     }
     t
 }

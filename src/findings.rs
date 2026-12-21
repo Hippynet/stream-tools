@@ -513,14 +513,35 @@ fn expect_finding(e: &ExpectState, audio_sec: f64, final_: bool) -> Option<(Leve
     if v == Status::Ok {
         let at = e.found_at.unwrap_or(0.0);
         let pct = e.present_pct().unwrap_or(100.0);
-        if pct < 80.0 {
-            return Some((
-                Level::Warn,
-                "expected_signal_intermittent",
-                format!(
-                    "Expected {name} found {at:.1} s after the start, but present only {pct:.0}% of the time since"
+        // "from A to B" when it was one block that has since stopped
+        let when = match e.ended_at() {
+            Some(end) => format!("from {at:.1} s to {end:.1} s after the start"),
+            None => format!("{at:.1} s after the start"),
+        };
+        if e.intermittent() {
+            let last = e.last_ok_at.unwrap_or(at);
+            let msg = match e.fault_after() {
+                Some((fault, sec)) => format!(
+                    "Expected {name} found {when}, then for {sec:.0} s it arrived {}",
+                    match fault {
+                        Status::Swapped => "with left and right swapped",
+                        Status::Mono => "mono (the same on both channels)",
+                        Status::LeftMissing => "on the right channel only",
+                        _ => "on the left channel only",
+                    }
                 ),
-            ));
+                None if e.returns > 0 => format!(
+                    "Expected {name} came and went: found {at:.1} s after the start, lost and back {} time{} \
+                     up to {last:.1} s, present {pct:.0}% of that time",
+                    e.returns,
+                    if e.returns == 1 { "" } else { "s" }
+                ),
+                None => format!(
+                    "Expected {name} found {at:.1} s after the start, but present only {pct:.0}% of the time \
+                     up to {last:.1} s"
+                ),
+            };
+            return Some((Level::Warn, "expected_signal_intermittent", msg));
         }
         let levels = match (e.level_db(0), e.level_db(1)) {
             (Some(l), Some(r)) => format!(", level L {l:.1} / R {r:.1} dBFS"),
@@ -534,7 +555,7 @@ fn expect_finding(e: &ExpectState, audio_sec: f64, final_: bool) -> Option<(Leve
         return Some((
             Level::Ok,
             "expected_signal_found",
-            format!("Expected {name} found {at:.1} s after the start{lr}{levels}"),
+            format!("Expected {name} found {when}{lr}{levels}"),
         ));
     }
     if !final_ && e.checked_sec < 10.0 {
@@ -680,12 +701,73 @@ mod tests {
             assert_eq!(overall(&fs), "problems");
         }
 
-        // found, then gone for most of the time
+        // one block in the middle of the listening window (a send that started
+        // after the probe and stopped before it): found from A to B, not intermittent
+        let mut st = with_expect(Signal::Glits);
+        feed(&mut st, Status::Missing, 100); // 25 s before
+        feed(&mut st, Status::Ok, 180); // 45 s of GLITS
+        feed(&mut st, Status::Missing, 120); // 30 s after
+        let fs = findings(&st, 100.0, true);
+        let found = fs.iter().find(|f| f.code == "expected_signal_found").expect("found");
+        assert!(
+            found.msg.contains("from 25.0 s to 69.8 s after the start"),
+            "{}",
+            found.msg
+        );
+        assert_eq!(overall(&fs), "healthy", "{:?}", codes(&fs));
+        let e = st.expect.as_ref().unwrap();
+        assert_eq!(
+            (e.found_at, e.ended_at(), e.present_pct()),
+            (Some(25.0), Some(69.75), Some(100.0))
+        );
+        // still there at the end: no end time
+        let mut st = with_expect(Signal::Glits);
+        feed(&mut st, Status::Missing, 100);
+        feed(&mut st, Status::Ok, 180);
+        feed(&mut st, Status::Missing, 4); // a blip shorter than a loss
+        let e = st.expect.as_ref().unwrap();
+        assert_eq!(e.ended_at(), None);
+        assert!(!e.intermittent());
+        // brief blips inside a steady signal don't make it intermittent
         let mut st = with_expect(Signal::Tone(1000.0));
-        feed(&mut st, Status::Ok, 20);
-        feed(&mut st, Status::Missing, 80);
-        assert!(codes(&findings(&st, 30.0, true)).contains(&"expected_signal_intermittent"));
+        for _ in 0..10 {
+            feed(&mut st, Status::Ok, 36);
+            feed(&mut st, Status::Missing, 4);
+        }
+        assert!(codes(&findings(&st, 100.0, true)).contains(&"expected_signal_found"));
+
+        // found, lost, back again: it comes and goes inside its span
+        let mut st = with_expect(Signal::Tone(1000.0));
+        feed(&mut st, Status::Ok, 80);
+        feed(&mut st, Status::Missing, 40);
+        feed(&mut st, Status::Ok, 80);
+        feed(&mut st, Status::Missing, 40);
+        let fs = findings(&st, 60.0, true);
+        let f = fs
+            .iter()
+            .find(|f| f.code == "expected_signal_intermittent")
+            .expect("intermittent");
+        assert!(f.msg.contains("lost and back 1 time "), "{}", f.msg);
+        assert_eq!(overall(&fs), "warnings");
         assert!(st.events.iter().any(|e| e.code == "expected_signal_lost"));
+        // present for under 80% of its span, in blips too short to count as lost
+        let mut st = with_expect(Signal::Tone(1000.0));
+        for _ in 0..20 {
+            feed(&mut st, Status::Ok, 4);
+            feed(&mut st, Status::Missing, 4);
+        }
+        feed(&mut st, Status::Ok, 4);
+        assert!(codes(&findings(&st, 60.0, true)).contains(&"expected_signal_intermittent"));
+        // found, then damaged rather than gone: still flagged
+        let mut st = with_expect(Signal::Glits);
+        feed(&mut st, Status::Ok, 80);
+        feed(&mut st, Status::Swapped, 80);
+        let fs = findings(&st, 40.0, true);
+        let f = fs
+            .iter()
+            .find(|f| f.code == "expected_signal_intermittent")
+            .expect("intermittent");
+        assert!(f.msg.contains("left and right swapped"), "{}", f.msg);
 
         // never there: missing at the end; live, only after 10 s of checking
         let mut st = with_expect(Signal::Tone(1000.0));

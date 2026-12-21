@@ -21,6 +21,7 @@ fn expect_json(e: &ExpectState) -> Value {
         "status": verdict.code(),
         "found": e.found_at.is_some(),
         "found_at_s": e.found_at.map(|t| round(t, 1)),
+        "ended_at_s": e.ended_at().map(|t| round(t, 1)),
         "present_pct": e.present_pct().map(|p| round(p, 1)),
         "level_dbfs": jnum(e.level_db_both(), 1),
         "level_dbfs_left": jnum(e.level_db(0), 1),

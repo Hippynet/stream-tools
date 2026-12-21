@@ -463,8 +463,20 @@ pub struct ExpectState {
     /// Seconds checked, and seconds OK, since the signal was first found.
     pub since_found_sec: f64,
     pub ok_since_found_sec: f64,
+    /// Seconds checked from when it was first found to when it was last OK:
+    /// its span.
+    pub span_sec: f64,
     /// When the expected signal was first confirmed (seconds since start).
     pub found_at: Option<f64>,
+    /// When it was last OK.
+    pub last_ok_at: Option<f64>,
+    /// How often it was lost (for STABLE_BLOCKS or more) and came back,
+    /// inside its span.
+    pub returns: u32,
+    /// Blocks since it was last OK.
+    off_blocks: u32,
+    /// Seconds per status since it was last OK (indexed like STATUSES).
+    after_sec: [f64; 9],
     /// The current status, once it has held for STABLE_BLOCKS.
     pub status: Option<Status>,
     candidate: Option<(Status, u32)>,
@@ -481,7 +493,12 @@ impl ExpectState {
             status_sec: [0.0; 9],
             since_found_sec: 0.0,
             ok_since_found_sec: 0.0,
+            span_sec: 0.0,
             found_at: None,
+            last_ok_at: None,
+            returns: 0,
+            off_blocks: 0,
+            after_sec: [0.0; 9],
             status: None,
             candidate: None,
             level_sum: [0.0; 2],
@@ -521,9 +538,33 @@ impl ExpectState {
             .map_or(Status::Missing, |(s, _)| s)
     }
 
-    /// Percentage of the time the signal was OK since it was first found.
+    /// Percentage of its span (first found to last OK) that the signal was OK.
     pub fn present_pct(&self) -> Option<f64> {
-        (self.since_found_sec > 0.0).then(|| 100.0 * self.ok_since_found_sec / self.since_found_sec)
+        (self.span_sec > 0.0).then(|| 100.0 * self.ok_since_found_sec / self.span_sec)
+    }
+
+    /// When the signal was last OK, if it has since been gone for long
+    /// enough to count as lost (STABLE_BLOCKS). None while it is still
+    /// there, or was never found.
+    pub fn ended_at(&self) -> Option<f64> {
+        self.last_ok_at.filter(|_| self.off_blocks >= STABLE_BLOCKS)
+    }
+
+    /// The fault seen longest since the signal was last OK, if it lasted at
+    /// least 3 s: the signal didn't just stop, it arrived damaged.
+    pub fn fault_after(&self) -> Option<(Status, f64)> {
+        [Status::Swapped, Status::Mono, Status::LeftMissing, Status::RightMissing]
+            .into_iter()
+            .map(|s| (s, self.after_sec[s.idx()]))
+            .filter(|(_, sec)| *sec >= 3.0)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// Found, but not as one steady block: lost and back again inside its
+    /// span, there less than 80% of that span, or damaged afterwards.
+    pub fn intermittent(&self) -> bool {
+        self.found_at.is_some()
+            && (self.returns > 0 || self.present_pct().is_some_and(|p| p < 80.0) || self.fault_after().is_some())
     }
 }
 
@@ -551,6 +592,19 @@ pub fn record(st: &mut State, v: Verdict, now: f64) {
         if status == Status::Ok {
             e.ok_since_found_sec += BLOCK_SEC;
         }
+    }
+    if status == Status::Ok {
+        // back after being lost: it comes and goes
+        if e.last_ok_at.is_some() && e.off_blocks >= STABLE_BLOCKS {
+            e.returns += 1;
+        }
+        e.last_ok_at = Some(now);
+        e.span_sec = e.since_found_sec;
+        e.off_blocks = 0;
+        e.after_sec = [0.0; 9];
+    } else if e.found_at.is_some() {
+        e.off_blocks += 1;
+        e.after_sec[status.idx()] += BLOCK_SEC;
     }
     // a change of status is reported once it has held for STABLE_BLOCKS
     // (the first OK straight away: that's the "from when")
@@ -813,6 +867,34 @@ mod tests {
         let at = e.found_at.unwrap();
         assert!((6.0..13.0).contains(&at), "found at {at}");
         assert!(e.present_pct().unwrap() > 90.0);
+    }
+
+    #[test]
+    fn a_burst_of_glits_is_found_from_start_to_end_not_intermittent() {
+        // the probe listens for 60 s; GLITS is sent from 10 s to 40 s, with
+        // silence or noise (programme audio) either side
+        for noisy in [false, true] {
+            let around = |t: f64| {
+                if noisy {
+                    let n = ((t * 7919.0).sin() * 43758.5453).fract() * 0.2;
+                    (n, -n * 0.7)
+                } else {
+                    (0.0, 0.0)
+                }
+            };
+            let audio = pcm(
+                60.0,
+                0.0,
+                |t| if (10.0..40.0).contains(&t) { glits(t) } else { around(t) },
+            );
+            let (_, e) = run(Signal::Glits, &audio);
+            let (at, end) = (e.found_at.unwrap(), e.ended_at().expect("it ended"));
+            assert!((10.0..17.0).contains(&at), "noisy {noisy}: found at {at}");
+            assert!((38.0..49.0).contains(&end), "noisy {noisy}: ended at {end}");
+            assert_eq!(e.returns, 0, "noisy {noisy}");
+            assert!(e.present_pct().unwrap() > 90.0, "noisy {noisy}: {:?}", e.present_pct());
+            assert!(!e.intermittent(), "noisy {noisy}");
+        }
     }
 
     #[test]
