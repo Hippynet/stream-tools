@@ -18,7 +18,7 @@ use crate::state::*;
 pub const USER_AGENT: &str = concat!(
     "streamprobe/",
     env!("CARGO_PKG_VERSION"),
-    " (+https://github.com/Hippynet/stream-quality-probe)"
+    " (+https://github.com/Hippynet/stream-tools)"
 );
 
 pub enum Conn {

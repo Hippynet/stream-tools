@@ -2,11 +2,11 @@
 
 ## Reporting a vulnerability
 
-Please report security problems privately through GitHub: open the repository's **Security** tab and choose **Report a vulnerability** ([direct link](https://github.com/Hippynet/stream-quality-probe/security/advisories/new)). Please don't open a public issue, pull request or discussion for a vulnerability.
+Please report security problems privately through GitHub: open the repository's **Security** tab and choose **Report a vulnerability** ([direct link](https://github.com/Hippynet/stream-tools/security/advisories/new)). Please don't open a public issue, pull request or discussion for a vulnerability.
 
 A useful report includes the streamprobe version (`streamprobe --version`), your OS, the ffmpeg version (`ffmpeg -version`, first line), and how to reproduce the problem. A minimal stream, a server response or a small script is ideal. We'll acknowledge the report, keep you informed while we work on a fix, and credit you in the advisory unless you'd rather not be named.
 
-Fixes are released as a new version: see the [releases page](https://github.com/Hippynet/stream-quality-probe/releases). Only the latest release is supported.
+Fixes are released as a new version: see the [releases page](https://github.com/Hippynet/stream-tools/releases). Only the latest release is supported.
 
 ## Threat model
 

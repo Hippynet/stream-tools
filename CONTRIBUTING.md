@@ -14,8 +14,8 @@ You need:
 - Optional: [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) for `make deny`, and [ShellCheck](https://www.shellcheck.net/) for `make lint`.
 
 ```bash
-git clone https://github.com/Hippynet/stream-quality-probe.git
-cd stream-quality-probe
+git clone https://github.com/Hippynet/stream-tools.git
+cd stream-tools
 make build
 make run URL=https://ice2.somafm.com/groovesalad-128-mp3
 ```

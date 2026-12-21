@@ -41,10 +41,10 @@ Every problem becomes a finding with a stable code, such as `dead_air`, `underru
 ### Quick install (macOS and Linux)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Hippynet/stream-quality-probe/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Hippynet/stream-tools/main/install.sh | sh
 ```
 
-The [installer](install.sh) is a short POSIX shell script; you can read it before you run it. It downloads the latest release for your platform from [GitHub Releases](https://github.com/Hippynet/stream-quality-probe/releases), checks it against the release's `SHA256SUMS` and installs `streamprobe` into the first writable directory of `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin`. It needs no GitHub account.
+The [installer](install.sh) is a short POSIX shell script; you can read it before you run it. It downloads the latest release for your platform from [GitHub Releases](https://github.com/Hippynet/stream-tools/releases), checks it against the release's `SHA256SUMS` and installs `streamprobe` into the first writable directory of `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin`. It needs no GitHub account.
 
 - To pin a version: `curl -fsSL …/install.sh | sh -s 0.1.0.1`
 - To choose the directory: `curl -fsSL …/install.sh | DEST="$HOME/bin" sh`
@@ -64,7 +64,7 @@ Keep ffmpeg up to date: streamprobe feeds it audio from servers you don't contro
 
 ### By hand
 
-Download `streamprobe-<version>-<platform>.tar.gz` and `SHA256SUMS` from the [releases page](https://github.com/Hippynet/stream-quality-probe/releases). `<platform>` is `macos-universal`, `linux-x86_64` or `linux-arm64`. Then:
+Download `streamprobe-<version>-<platform>.tar.gz` and `SHA256SUMS` from the [releases page](https://github.com/Hippynet/stream-tools/releases). `<platform>` is `macos-universal`, `linux-x86_64` or `linux-arm64`. Then:
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS          # macOS: shasum -a 256 -c --ignore-missing SHA256SUMS
@@ -79,7 +79,7 @@ Each archive contains the binary, this README, the two licence files and `THIRD_
 You need Rust 1.88 or later:
 
 ```bash
-cargo install --locked --git https://github.com/Hippynet/stream-quality-probe
+cargo install --locked --git https://github.com/Hippynet/stream-tools
 ```
 
 A source build reports the Cargo version (e.g. `0.1.0`) from `--version`; release binaries report the full release tag (e.g. `0.1.0.0`).

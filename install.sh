@@ -1,8 +1,8 @@
 #!/bin/sh
-# Install streamprobe from the GitHub releases of Hippynet/stream-quality-probe.
+# Install streamprobe from the GitHub releases of Hippynet/stream-tools.
 #
-#   curl -fsSL https://raw.githubusercontent.com/Hippynet/stream-quality-probe/main/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/Hippynet/stream-quality-probe/main/install.sh | sh -s 0.1.0.1
+#   curl -fsSL https://raw.githubusercontent.com/Hippynet/stream-tools/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/Hippynet/stream-tools/main/install.sh | sh -s 0.1.0.1
 #   sh install.sh [VERSION]
 #
 # Downloads the build for this machine (macOS universal, Linux x86_64 or
@@ -15,7 +15,7 @@
 # if it's missing.
 set -eu
 
-REPO=Hippynet/stream-quality-probe
+REPO=Hippynet/stream-tools
 BASE=https://github.com/$REPO
 
 say() { printf '%s\n' "$*"; }
