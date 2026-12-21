@@ -8,10 +8,13 @@ All notable changes to streamprobe are recorded here. The format follows [Keep a
 
 - `stream-tools`, a second binary with subcommands: `stream-tools probe` is `streamprobe` (same options, output, JSON and exit codes), and `streamprobe` stays as it is. Release archives (now `stream-tools-<version>-<platform>.tar.gz`) and the installer ship both.
 - `stream-tools send`: streams a generated test signal to an Icecast server (or Liquidsoap harbor) as a source client, for end-to-end tests. Signals: `tone` (1 kHz at -18 dBFS, or `tone:FREQ`), `glits` (EBU/BBC left/right identification), `sweep`, `pink` and `silence`, encoded by ffmpeg to MP3 or AAC. The source connection is made by stream-tools itself (`PUT`, falling back to `SOURCE`), so the password, read from an environment variable, stdin or a prompt, never appears on a command line. `--check-only` logs in and disconnects before any audio is sent. JSON output with `--json`; exit codes 0 accepted / sent, 1 ended early, 2 refused, 3 could not connect.
+- A native macOS app for spot-checking a stream (`macos/`, built with `make mac`): paste a URL and watch the verdict, findings, meters, timeline, details and events live, then save the report. It runs `streamprobe` and adds no diagnostics of its own. See [macos/README.md](macos/README.md).
+- `--live-json` for the probe: newline-delimited JSON on stdout (`start`, `live` every 250 ms, `report` about once a second, `final`, `error`) for graphical front ends such as the Mac app. It runs until `-t` or Ctrl-C, and stops if nothing reads its output. Without the flag, nothing changes.
 - `--expect SIGNAL` for the probe (`tone`, `tone:FREQ` or `glits`): checks that the test signal is what listeners actually get, from when and at what level, and for GLITS whether left and right are the right way round (`ok`, `swapped`, `mono`, one channel missing). New `expect` section in the JSON report and new finding codes `expected_signal_found`, `expected_signal_missing`, `channels_swapped`, `expected_signal_mono`, `expected_signal_one_channel` and `expected_signal_intermittent` (see [docs/FINDINGS.md](docs/FINDINGS.md)). Without `--expect`, the report is unchanged.
 
 ### Changed
 
+- Dependencies updated, clearing RustSec advisories in `url` and `serde_json`; `chrono`, which is no longer maintained, is replaced by `jiff`. Reports keep the same formats.
 - The project is now called **stream-tools** (the repository moved from `Hippynet/stream-quality-probe` to `Hippynet/stream-tools`; GitHub redirects the old URLs). `streamprobe` keeps working exactly as before.
 
 ## [0.1.0.1] - 2026-11-06
