@@ -1,9 +1,9 @@
 [package]
-name = "streamprobe"
+name = "stream-tools"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.88"
-description = "Live diagnostics for internet radio streams (Icecast, Shoutcast, HLS)"
+description = "Test internet radio streams end to end: live diagnostics for Icecast, Shoutcast and HLS streams (streamprobe), and a test-signal source client"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Hippynet/stream-tools"
 homepage = "https://github.com/Hippynet/stream-tools"
@@ -11,6 +11,20 @@ readme = "README.md"
 keywords = ["radio", "icecast", "shoutcast", "streaming", "diagnostics"]
 categories = ["command-line-utilities", "multimedia::audio"]
 publish = false # distributed as GitHub Release binaries only
+
+[lib]
+name = "stream_tools"
+path = "src/lib.rs"
+
+# Two binaries from one library: `stream-tools <command>`, and `streamprobe`,
+# which is `stream-tools probe` under the name existing scripts use.
+[[bin]]
+name = "stream-tools"
+path = "src/main.rs"
+
+[[bin]]
+name = "streamprobe"
+path = "src/bin/streamprobe.rs"
 
 [dependencies]
 chrono = "0.4"

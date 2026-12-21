@@ -14,9 +14,10 @@ name: Release
 # arm64 runner). Every action is pinned to a commit and nothing is restored
 # from a cache, so nothing written by another workflow can reach a release.
 #
-# Each archive holds the binary, README.md, LICENSE-MIT, LICENSE-APACHE and
-# THIRD_PARTY_LICENSES.txt (scripts/third_party_licenses.py, for exactly the
-# targets in that archive).
+# Each archive (stream-tools-<tag>-<platform>.tar.gz) holds both binaries,
+# stream-tools and streamprobe, plus README.md, LICENSE-MIT, LICENSE-APACHE
+# and THIRD_PARTY_LICENSES.txt (scripts/third_party_licenses.py, for exactly
+# the targets in that archive).
 on:
   push:
     tags:
@@ -104,14 +105,16 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
-          bin=target/x86_64-unknown-linux-musl/release/streamprobe
-          # capture, then match: no pipelines, because under pipefail `ldd`
-          # exits 1 for a static binary and `grep -q` can SIGPIPE the writer
-          v="$("$bin" --version)"; echo "$v"
-          [[ "$v" == *"$VERSION"* ]] || { echo "::error::--version doesn't report $VERSION"; exit 1; }
-          # must run on any distro (old enterprise ones included): no dynamic libs
-          l="$(ldd "$bin" 2>&1 || true)"; echo "$l"
-          [[ "$l" == *"not a dynamic executable"* || "$l" == *"statically linked"* ]] || { echo "::error::binary is dynamically linked"; exit 1; }
+          for name in stream-tools streamprobe; do
+            bin="target/x86_64-unknown-linux-musl/release/$name"
+            # capture, then match: no pipelines, because under pipefail `ldd`
+            # exits 1 for a static binary and `grep -q` can SIGPIPE the writer
+            v="$("$bin" --version)"; echo "$v"
+            [[ "$v" == *"$VERSION"* ]] || { echo "::error::$name --version doesn't report $VERSION"; exit 1; }
+            # must run on any distro (old enterprise ones included): no dynamic libs
+            l="$(ldd "$bin" 2>&1 || true)"; echo "$l"
+            [[ "$l" == *"not a dynamic executable"* || "$l" == *"statically linked"* ]] || { echo "::error::$name is dynamically linked"; exit 1; }
+          done
       - name: Package
         env:
           VERSION: ${{ needs.version.outputs.version }}
@@ -121,10 +124,11 @@ jobs:
           set -euo pipefail
           stage="$RUNNER_TEMP/stage"
           mkdir -p "$stage" dist
-          cp "target/${TARGET}/release/streamprobe" README.md LICENSE-MIT LICENSE-APACHE "$stage/"
+          cp "target/${TARGET}/release/stream-tools" "target/${TARGET}/release/streamprobe" \
+            README.md LICENSE-MIT LICENSE-APACHE "$stage/"
           python3 scripts/third_party_licenses.py --target "$TARGET" -o "$stage/THIRD_PARTY_LICENSES.txt"
-          archive="dist/streamprobe-${VERSION}-linux-${ARCH}.tar.gz"
-          files=(streamprobe README.md LICENSE-MIT LICENSE-APACHE THIRD_PARTY_LICENSES.txt)
+          archive="dist/stream-tools-${VERSION}-linux-${ARCH}.tar.gz"
+          files=(stream-tools streamprobe README.md LICENSE-MIT LICENSE-APACHE THIRD_PARTY_LICENSES.txt)
           tar -czf "$archive" -C "$stage" "${files[@]}"
           diff <(printf '%s\n' "${files[@]}" | sort) <(tar -tzf "$archive" | sort)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -144,19 +148,21 @@ jobs:
         with:
           name: linux-arm64
           path: dist
-      - name: Run the arm64 binary
+      - name: Run the arm64 binaries
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/x"
-          tar -xzf "dist/streamprobe-${VERSION}-linux-arm64.tar.gz" -C "$RUNNER_TEMP/x"
-          bin="$RUNNER_TEMP/x/streamprobe"
+          tar -xzf "dist/stream-tools-${VERSION}-linux-arm64.tar.gz" -C "$RUNNER_TEMP/x"
           uname -m
-          v="$("$bin" --version)"; echo "$v"
-          [[ "$v" == *"$VERSION"* ]] || { echo "::error::--version doesn't report $VERSION"; exit 1; }
-          l="$(ldd "$bin" 2>&1 || true)"; echo "$l"
-          [[ "$l" == *"not a dynamic executable"* || "$l" == *"statically linked"* ]] || { echo "::error::binary is dynamically linked"; exit 1; }
+          for name in stream-tools streamprobe; do
+            bin="$RUNNER_TEMP/x/$name"
+            v="$("$bin" --version)"; echo "$v"
+            [[ "$v" == *"$VERSION"* ]] || { echo "::error::$name --version doesn't report $VERSION"; exit 1; }
+            l="$(ldd "$bin" 2>&1 || true)"; echo "$l"
+            [[ "$l" == *"not a dynamic executable"* || "$l" == *"statically linked"* ]] || { echo "::error::$name is dynamically linked"; exit 1; }
+          done
 
   macos:
     name: macOS (universal)
@@ -179,13 +185,15 @@ jobs:
           set -euo pipefail
           cargo build --release --locked --target aarch64-apple-darwin
           cargo build --release --locked --target x86_64-apple-darwin
-          lipo -create -output streamprobe \
-            target/aarch64-apple-darwin/release/streamprobe \
-            target/x86_64-apple-darwin/release/streamprobe
-          codesign --force --sign - streamprobe   # ad-hoc signature (not notarised)
-          lipo -info streamprobe
-          v="$(./streamprobe --version)"; echo "$v"
-          [[ "$v" == *"$STREAMPROBE_VERSION"* ]] || { echo "::error::--version doesn't report $STREAMPROBE_VERSION"; exit 1; }
+          for name in stream-tools streamprobe; do
+            lipo -create -output "$name" \
+              "target/aarch64-apple-darwin/release/$name" \
+              "target/x86_64-apple-darwin/release/$name"
+            codesign --force --sign - "$name"   # ad-hoc signature (not notarised)
+            lipo -info "$name"
+            v="$("./$name" --version)"; echo "$v"
+            [[ "$v" == *"$STREAMPROBE_VERSION"* ]] || { echo "::error::$name --version doesn't report $STREAMPROBE_VERSION"; exit 1; }
+          done
       - name: Package
         env:
           VERSION: ${{ needs.version.outputs.version }}
@@ -194,11 +202,11 @@ jobs:
           set -euo pipefail
           stage="$RUNNER_TEMP/stage"
           mkdir -p "$stage" dist
-          cp streamprobe README.md LICENSE-MIT LICENSE-APACHE "$stage/"
+          cp stream-tools streamprobe README.md LICENSE-MIT LICENSE-APACHE "$stage/"
           python3 scripts/third_party_licenses.py --target aarch64-apple-darwin --target x86_64-apple-darwin \
             -o "$stage/THIRD_PARTY_LICENSES.txt"
-          archive="dist/streamprobe-${VERSION}-macos-universal.tar.gz"
-          files=(streamprobe README.md LICENSE-MIT LICENSE-APACHE THIRD_PARTY_LICENSES.txt)
+          archive="dist/stream-tools-${VERSION}-macos-universal.tar.gz"
+          files=(stream-tools streamprobe README.md LICENSE-MIT LICENSE-APACHE THIRD_PARTY_LICENSES.txt)
           tar -czf "$archive" -C "$stage" "${files[@]}"
           diff <(printf '%s\n' "${files[@]}" | sort) <(tar -tzf "$archive" | sort)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -225,7 +233,7 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          sha256sum streamprobe-*.tar.gz >SHA256SUMS
+          sha256sum stream-tools-*.tar.gz >SHA256SUMS
           cat SHA256SUMS
       - name: Create the release (never overwrites an existing one)
         env:
@@ -240,7 +248,7 @@ jobs:
             echo "::error::release $TAG already exists - versions are immutable, cut a new tag"
             exit 1
           fi
-          body="$(python3 -c 'import json, os; t = os.environ["TAG"]; print(json.dumps({"tag_name": t, "name": "streamprobe " + t, "draft": True, "generate_release_notes": True}))')"
+          body="$(python3 -c 'import json, os; t = os.environ["TAG"]; print(json.dumps({"tag_name": t, "name": "stream-tools " + t, "draft": True, "generate_release_notes": True}))')"
           id="$(curl -fsS "${auth[@]}" -X POST "$api/releases" -d "$body" | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')"
           for f in dist/*; do
             name="$(basename "$f")"

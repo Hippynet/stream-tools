@@ -1,4 +1,4 @@
-# Contributing to streamprobe
+# Contributing to stream-tools
 
 Thanks for helping. Bug reports, stream URLs that confuse streamprobe, and pull requests are all welcome. For anything bigger than a small fix, please open an issue first so we can agree on the approach.
 
@@ -9,7 +9,7 @@ Security problems go through private reporting instead: see [SECURITY.md](SECURI
 You need:
 
 - **Rust**, stable, via [rustup](https://rustup.rs/). The minimum supported version is 1.88 (`rust-version` in `Cargo.toml`), and CI checks it.
-- **ffmpeg** (with ffprobe) on your `PATH`, to run streamprobe and the end-to-end suite.
+- **ffmpeg** (with ffprobe) on your `PATH`, to run the tools and the end-to-end suite.
 - **python3**, for the end-to-end suite's fake server and for `scripts/third_party_licenses.py`. The standard library is enough.
 - Optional: [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) for `make deny`, and [ShellCheck](https://www.shellcheck.net/) for `make lint`.
 
@@ -24,7 +24,7 @@ make run URL=https://ice2.somafm.com/groovesalad-128-mp3
 
 | Target | What it does |
 | --- | --- |
-| `make build` | Release build: `target/release/streamprobe` |
+| `make build` | Release build: `target/release/stream-tools` and `target/release/streamprobe` |
 | `make test` | Unit tests. No network, no ffmpeg |
 | `make lint` | `cargo fmt --check`, `clippy -D warnings`, and `sh -n` / ShellCheck on the shell scripts. Writes nothing |
 | `make fmt` | Format the code |
@@ -32,7 +32,7 @@ make run URL=https://ice2.somafm.com/groovesalad-128-mp3
 | `make test-faults` | The end-to-end suite (see below). Needs ffmpeg and python3; takes about 2 minutes |
 | `make deny` | cargo-deny: security advisories, licences, duplicate crates, sources |
 | `make notices` | Write `THIRD_PARTY_LICENSES.txt` for this machine, or for `TARGETS="…"` |
-| `make install` | Install into `$(PREFIX)/bin` (default `/usr/local`) |
+| `make install` | Install both binaries into `$(PREFIX)/bin` (default `/usr/local`) |
 
 CI runs formatting, clippy and the unit tests on Linux and macOS, `cargo check` with the minimum Rust version, cargo-deny, and the licence-notice script. All CI jobs run on GitHub-hosted runners.
 
@@ -81,11 +81,12 @@ The images in `docs/images/` are real dashboard frames. If a change alters the d
 
 ## How the code fits together
 
-streamprobe is a single binary crate.
+One library crate (`src/lib.rs`) with two thin binaries: `stream-tools` (`src/main.rs`, with subcommands) and `streamprobe` (`src/bin/streamprobe.rs`, which is `stream-tools probe` under the name existing scripts use). Both binaries ship in every release archive.
 
 | File | What it does |
 | --- | --- |
-| `src/main.rs` | Command-line options, wiring the threads together, the main loop (dashboard or non-interactive), exit codes, saving reports |
+| `src/lib.rs` | The `stream-tools` command line (subcommands) and the entry points for both binaries |
+| `src/probe.rs` | The probe: command-line options, wiring the threads together, the main loop (dashboard or non-interactive), exit codes, saving reports |
 | `src/net.rs` | A raw-socket HTTP/ICY client. It isn't an HTTP library because Shoutcast answers `ICY 200 OK`. Handles redirects, TLS with timings, certificate errors and expiry, `.pls` / `.m3u` / `.xspf` / HLS detection, the internal-address guard, ICY metadata demuxing, and the reader thread that feeds ffmpeg and reconnects |
 | `src/frames.rs` | Frame-header analysis of the bytes as received, before decoding: MPEG-1/2/2.5 Layer I/II/III and AAC ADTS (version, layer, CBR/VBR, channel mode, CRC, emphasis), sync losses, ID3 tags, format changes; recognises Ogg and FLAC containers |
 | `src/decoder.rs` | Spawns ffmpeg (f32le stereo 44.1 kHz on stdout) and parses its stderr for the input description and decoder errors; runs ffprobe on the first 256 KB received, via stdin |
