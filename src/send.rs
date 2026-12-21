@@ -134,8 +134,9 @@ Safety: with neither --check-only nor --on-air, send only prints its plan (the t
 addresses it resolves to and what would be sent) and connects to nothing. --check-only and
 --on-air connect only to a target listed in the targets file: $STREAM_TOOLS_TARGETS, else
 $XDG_CONFIG_HOME/stream-tools/send-targets, else ~/.config/stream-tools/send-targets. It holds
-one host:port/mount per line, optionally followed by a label; a person keeps it by hand, and
-it must not be writable by group or others. --on-air also needs the target spelled out:
+one host:port/mount per line, optionally followed by a label; a person keeps it by hand. It
+and its directory must belong to you or root, and no one else may be able to write them.
+http:// to port 443 and https:// to port 80 are refused. --on-air also needs the target spelled out:
 --confirm host:port/mount, or the mount typed at the prompt when run in a terminal.
 
 The password is read from --password-env NAME, from stdin (--password-stdin) or, in a
@@ -487,6 +488,26 @@ pub fn check_target(url: &str, user: &str) -> Result<Url, String> {
     let u = Url::parse(&s).map_err(|e| format!("invalid URL: {e}"))?;
     if !matches!(u.scheme(), "http" | "https") {
         return Err(format!("unsupported scheme '{}' (use http:// or https://)", u.scheme()));
+    }
+    // The scheme isn't part of a target's key, so a listed host:443/mount
+    // must not be reachable over plain http (the password would go
+    // unencrypted to a TLS port), nor host:80/mount over https.
+    match (u.scheme(), u.port()) {
+        ("http", Some(443)) => {
+            return Err(
+                "http:// to port 443 would send the password unencrypted to an HTTPS port: \
+                        use https://"
+                    .into(),
+            )
+        }
+        ("https", Some(80)) => {
+            return Err(
+                "https:// to port 80, the plain-HTTP port, can't work: use http:// for port 80, \
+                        or the server's TLS port"
+                    .into(),
+            )
+        }
+        _ => {}
     }
     if !u.username().is_empty() || u.password().is_some() {
         return Err(
@@ -1012,7 +1033,12 @@ impl Plan {
         };
         let mut t = format!("TARGET {}  {listed}  {mode}\n", paint("1", &self.key.to_string()));
         let mut row = |name: &str, value: &str| t.push_str(&format!("  {name:<9} {value}\n"));
-        row("scheme", self.url.scheme());
+        let scheme = match self.url.scheme() {
+            "http" if self.mode == Mode::Plan => "http (no TLS: the password would cross the network unencrypted)",
+            "http" => "http (no TLS: the password crosses the network unencrypted)",
+            s => s,
+        };
+        row("scheme", scheme);
         row("host", self.key.host());
         let resolved = match &self.resolved {
             Ok(r) if r.addrs.len() > 1 => format!("{} (tried in this order)", self.addrs().join(", ")),
@@ -2006,6 +2032,29 @@ mod tests {
     fn urls_with_a_query_or_fragment_are_refused() {
         assert!(check_target("http://host:8000/live?pw=x", "source").is_err());
         assert!(check_target("http://host:8000/live#x", "source").is_err());
+    }
+
+    #[test]
+    fn the_scheme_must_suit_the_well_known_ports() {
+        // the key has no scheme: a listed host:443/x mustn't get the password in plain text
+        let e = check_target("http://radio.example.com:443/live", "source").unwrap_err();
+        assert!(e.contains("https://"), "{e}");
+        assert!(check_target("https://radio.example.com:80/live", "source").is_err());
+        for ok in [
+            "https://radio.example.com/live",
+            "https://radio.example.com:443/live",
+            "http://radio.example.com/live",
+            "http://radio.example.com:80/live",
+            "http://radio.example.com:8000/live",
+            "https://radio.example.com:8443/live",
+        ] {
+            assert!(check_target(ok, "source").is_ok(), "{ok}");
+        }
+        // and it's a usage mistake in every mode, the plan included
+        let url = Url::parse("http://radio.example.com:443/testdj").unwrap();
+        for mode in [Mode::Plan, Mode::CheckOnly, Mode::OnAir] {
+            assert!(Plan::new(&args(&url, mode), None).is_err(), "{mode:?}");
+        }
     }
 
     #[test]

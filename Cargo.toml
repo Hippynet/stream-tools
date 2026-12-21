@@ -41,6 +41,10 @@ url = "2"
 webpki-roots = "1"
 x509-parser = "0.18"
 
+[target.'cfg(unix)'.dependencies]
+# geteuid and O_NONBLOCK, for checking send's targets file (already in the tree)
+libc = "0.2"
+
 [profile.release]
 opt-level = 3
 lto = true

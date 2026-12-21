@@ -1088,6 +1088,7 @@ dependencies = [
  "ctrlc",
  "ebur128",
  "jiff",
+ "libc",
  "regex",
  "rustfft",
  "rustls",

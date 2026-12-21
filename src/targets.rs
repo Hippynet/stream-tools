@@ -5,7 +5,8 @@
 //! `--on-air` refuse any target that isn't listed.
 //!
 //! One target per line: `host:port/mount`, then optionally whitespace and a
-//! free-text label. `#` starts a comment; blank lines are ignored.
+//! free-text label. `#` at the start of a line or after whitespace starts a
+//! comment; blank lines are ignored.
 //!
 //! ```text
 //! # staging server, test mounts only
@@ -15,7 +16,11 @@
 //!
 //! A key's host matches whatever its case; the port is always written out,
 //! and the mount matches exactly, case and all. The scheme isn't part of the
-//! key.
+//! key (send refuses http:// to port 443 and https:// to port 80 instead).
+//!
+//! On Unix the file, and the directory it's in, must belong to the effective
+//! user or root and must not be writable by anyone else (a sticky directory
+//! may be). It is opened without blocking and checked with fstat.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -79,6 +84,10 @@ impl Key {
     pub fn parse(s: &str) -> Result<Key, String> {
         if s.contains("://") {
             return Err("leave out the scheme: write host:port/mount".into());
+        }
+        if s.contains(['#', '?']) {
+            // a URL's mount never holds them: "host:8000/live#old" must not list /live
+            return Err("a target can't contain '#' or '?' (a comment needs a space before its '#')".into());
         }
         let (host, port, mount) = if let Some(rest) = s.strip_prefix('[') {
             let end = rest
@@ -158,12 +167,26 @@ pub struct Entry {
     pub label: Option<String>,
 }
 
+/// A line without its comment: from a `#` at the start of the line or after
+/// whitespace. A `#` inside a word (`host:8000/live#old`) is not a comment,
+/// so it stays, and the key parser refuses it.
+fn strip_comment(line: &str) -> &str {
+    let mut prev_space = true;
+    for (i, c) in line.char_indices() {
+        if c == '#' && prev_space {
+            return &line[..i];
+        }
+        prev_space = c.is_whitespace();
+    }
+    line
+}
+
 /// Parse the file's text. Any line that isn't a valid entry makes the whole
 /// file unusable: a typo in a target is for a person to fix, not to skip.
 pub fn parse_list(text: &str) -> Result<Vec<Entry>, String> {
     let mut out = Vec::new();
     for (i, raw) in text.lines().enumerate() {
-        let line = raw.split('#').next().unwrap_or_default().trim();
+        let line = strip_comment(raw).trim();
         if line.is_empty() {
             continue;
         }
@@ -227,9 +250,34 @@ pub fn show(path: &Path) -> String {
     cap(&path.display().to_string(), 300)
 }
 
-/// Is this file something only its owner can change? A regular file (a
-/// symlink is followed), and on Unix not writable by its group or others.
-pub fn check_file(path: &Path, meta: &fs::Metadata) -> Result<(), LoadError> {
+/// The effective user id. The targets file and its directory must belong to
+/// it or to root.
+#[cfg(unix)]
+pub fn euid() -> u32 {
+    // SAFETY: geteuid has no preconditions, can't fail and touches no memory.
+    unsafe { libc::geteuid() }
+}
+
+/// Who, besides its owner, can write to something with this Unix mode.
+#[cfg(unix)]
+fn other_writers(mode: u32) -> Option<&'static str> {
+    match (mode & 0o020 != 0, mode & 0o002 != 0) {
+        (true, true) => Some("its group and everyone else"),
+        (true, false) => Some("its group"),
+        (false, true) => Some("everyone"),
+        (false, false) => None,
+    }
+}
+
+/// May this user id own the targets file or its directory? `me` or root.
+fn owner_ok(owner: u32, me: u32) -> bool {
+    owner == me || owner == 0
+}
+
+/// Is this (opened) file something only its owner can change? A regular
+/// file, and on Unix owned by `me` (the effective uid) or root, and not
+/// writable by its group or others.
+fn check_file(path: &Path, meta: &fs::Metadata, me: u32) -> Result<(), LoadError> {
     if !meta.is_file() {
         return Err(LoadError::Unsafe(format!(
             "{} isn't a regular file, so stream-tools won't read it as the targets list",
@@ -238,14 +286,9 @@ pub fn check_file(path: &Path, meta: &fs::Metadata) -> Result<(), LoadError> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = meta.permissions().mode();
-        if mode & 0o022 != 0 {
-            let who = match (mode & 0o020 != 0, mode & 0o002 != 0) {
-                (true, true) => "its group and everyone else",
-                (true, false) => "its group",
-                _ => "everyone",
-            };
+        use std::os::unix::fs::MetadataExt;
+        let mode = meta.mode();
+        if let Some(who) = other_writers(mode) {
             return Err(LoadError::Unsafe(format!(
                 "{} can be changed by {who} (mode {:04o}), so stream-tools won't trust it: \
                  only its owner may be able to add targets. Fix it with: chmod go-w {}",
@@ -254,23 +297,96 @@ pub fn check_file(path: &Path, meta: &fs::Metadata) -> Result<(), LoadError> {
                 show(path)
             )));
         }
+        if !owner_ok(meta.uid(), me) {
+            return Err(LoadError::Unsafe(format!(
+                "{} belongs to another user (uid {}), who could add targets to it: \
+                 it must belong to you or to root",
+                show(path),
+                meta.uid()
+            )));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = me;
+    Ok(())
+}
+
+/// Could someone else replace the targets file in `dir`? The directory must
+/// belong to `me` or root, and its group and others must not be able to
+/// write to it, unless it is sticky (like /tmp, where only a file's owner
+/// can rename or remove it).
+#[cfg(unix)]
+fn check_dir(dir: &Path, me: u32) -> Result<(), LoadError> {
+    use std::os::unix::fs::MetadataExt;
+    let meta =
+        fs::metadata(dir).map_err(|e| LoadError::Invalid(format!("can't check the directory {}: {e}", show(dir))))?;
+    let mode = meta.mode();
+    if mode & 0o1000 == 0 {
+        if let Some(who) = other_writers(mode) {
+            return Err(LoadError::Unsafe(format!(
+                "the directory {} can be changed by {who} (mode {:04o}), so the targets file in it \
+                 could be replaced. Fix it with: chmod go-w {}",
+                show(dir),
+                mode & 0o7777,
+                show(dir)
+            )));
+        }
+    }
+    if !owner_ok(meta.uid(), me) {
+        return Err(LoadError::Unsafe(format!(
+            "the directory {} belongs to another user (uid {}), who could replace the targets file in it",
+            show(dir),
+            meta.uid()
+        )));
     }
     Ok(())
 }
 
+/// Open for reading without blocking: opening a FIFO (even one swapped in
+/// for the file at the last moment) must not hang. Whatever was opened is
+/// then checked with fstat.
+fn open_nonblocking(path: &Path) -> io::Result<File> {
+    let mut o = fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    o.open(path)
+}
+
 /// Read and parse the targets file, checking it first. Never writes.
 pub fn load(path: &Path) -> Result<Vec<Entry>, LoadError> {
+    #[cfg(unix)]
+    let me = euid();
+    #[cfg(not(unix))]
+    let me = 0;
+    load_as(path, me)
+}
+
+/// `load`, as user id `me` (a parameter so tests can be someone else).
+fn load_as(path: &Path, me: u32) -> Result<Vec<Entry>, LoadError> {
     let unreadable = |e: io::Error| LoadError::Invalid(format!("can't read {}: {e}", show(path)));
-    // look before opening: opening a FIFO would block
-    let meta = match fs::metadata(path) {
-        Ok(m) => m,
+    let f = match open_nonblocking(path) {
+        Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(LoadError::Missing),
         Err(e) => return Err(unreadable(e)),
     };
-    check_file(path, &meta)?;
-    let f = File::open(path).map_err(unreadable)?;
-    // and check the file actually opened, in case it changed in between
-    check_file(path, &f.metadata().map_err(unreadable)?)?;
+    // fstat: check what was actually opened
+    check_file(path, &f.metadata().map_err(unreadable)?, me)?;
+    #[cfg(unix)]
+    {
+        // the directory the name is in, and the one the file really is in
+        // (through any symlinks): either could let someone swap the file
+        let given = std::path::absolute(path).map_err(unreadable)?;
+        let real = fs::canonicalize(path).map_err(unreadable)?;
+        for file in [&given, &real] {
+            if let Some(dir) = file.parent() {
+                check_dir(dir, me)?;
+            }
+        }
+    }
     let mut buf = Vec::new();
     f.take(MAX_FILE_BYTES + 1).read_to_end(&mut buf).map_err(unreadable)?;
     if buf.len() as u64 > MAX_FILE_BYTES {
@@ -427,6 +543,9 @@ mod tests {
             "user@radio.example.com:8000/testdj",
             "radio.example.com:8000/test dj",
             "radio.example.com:8000/test\u{1b}[2J",
+            "radio.example.com:8000/live#old",
+            "radio.example.com:8000/live?x=1",
+            "radio.example.com#:8000/live",
         ] {
             assert!(Key::parse(bad).is_err(), "{bad:?} should be refused");
         }
@@ -448,6 +567,25 @@ mod tests {
         assert_eq!(list[2].label.as_deref(), Some("local fake server"));
         assert!(parse_list("").unwrap().is_empty());
         assert!(parse_list("# nothing\n\n").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_comment_starts_only_at_the_line_start_or_after_whitespace() {
+        // "#old" glued to the mount is not a comment: it would list /live
+        let e = parse_list("radio.example.com:8000/live#old\n").unwrap_err();
+        assert!(e.starts_with("line 1: ") && e.contains('#'), "{e}");
+        assert!(parse_list("radio.example.com:8000/live#\n").is_err());
+        let list = parse_list(
+            "#radio.example.com:8000/commented-out\n\
+             radio.example.com:8000/live #old\n\
+             radio.example.com:8000/two\tStudio#2 # the rest is a comment\n\
+             \t# indented\n",
+        )
+        .unwrap();
+        let keys: Vec<String> = list.iter().map(|e| e.key.to_string()).collect();
+        assert_eq!(keys, ["radio.example.com:8000/live", "radio.example.com:8000/two"]);
+        assert_eq!(list[0].label, None);
+        assert_eq!(list[1].label.as_deref(), Some("Studio#2"));
     }
 
     #[test]
@@ -559,6 +697,121 @@ mod tests {
             }
             let _ = fs::remove_dir_all(dir);
         }
+    }
+
+    #[cfg(unix)]
+    fn chmod(p: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_or_directory_owned_by_someone_else_is_refused() {
+        use std::os::unix::fs::MetadataExt;
+        assert!(owner_ok(501, 501) && owner_ok(0, 501) && !owner_ok(502, 501));
+        let (dir, p) = temp_file("owner", "radio.example.com:8000/testdj\n", 0o644);
+        let mine = fs::metadata(&p).unwrap().uid();
+        assert_eq!(mine, euid());
+        assert_eq!(load_as(&p, mine).unwrap().len(), 1);
+        if mine != 0 {
+            // to any other user, this file belongs to someone else, who could edit it
+            match load_as(&p, mine + 1) {
+                Err(LoadError::Unsafe(m)) => assert!(m.contains("belongs to another user"), "{m}"),
+                r => panic!("{r:?}"),
+            }
+            match check_dir(&dir, mine + 1) {
+                Err(LoadError::Unsafe(m)) => {
+                    assert!(m.contains("directory") && m.contains("another user"), "{m}")
+                }
+                r => panic!("{r:?}"),
+            }
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_others_can_write_is_refused_unless_sticky() {
+        let (dir, p) = temp_file("dirmode", "radio.example.com:8000/testdj\n", 0o600);
+        let k = key("radio.example.com:8000/testdj");
+        for (mode, ok) in [
+            (0o755, true),
+            (0o700, true),
+            (0o775, false),
+            (0o757, false),
+            (0o777, false),
+            (0o1777, true),
+            (0o1775, true),
+        ] {
+            chmod(&dir, mode);
+            let l = lookup(Some(p.clone()), &k);
+            assert_eq!(l.listed, ok, "{mode:o}: {:?}", l.error);
+            if !ok {
+                match l.error {
+                    Some(LoadError::Unsafe(m)) => {
+                        assert!(m.contains("the directory") && m.contains("chmod go-w"), "{m}")
+                    }
+                    e => panic!("{mode:o}: {e:?}"),
+                }
+            }
+        }
+        chmod(&dir, 0o755);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_is_checked_where_it_is_and_where_it_points() {
+        use std::os::unix::fs::symlink;
+        let k = key("radio.example.com:8000/testdj");
+        let (safe, p) = temp_file("link-safe", "radio.example.com:8000/testdj\n", 0o600);
+        let (open, _) = temp_file("link-open", "", 0o600);
+        // a link in a safe directory to the file: fine
+        symlink(&p, safe.join("link")).unwrap();
+        assert!(lookup(Some(safe.join("link")), &k).listed);
+        // a link others could swap, to a good file
+        chmod(&open, 0o777);
+        symlink(&p, open.join("link")).unwrap();
+        assert!(matches!(
+            lookup(Some(open.join("link")), &k).error,
+            Some(LoadError::Unsafe(_))
+        ));
+        // a good link to a file in a directory others can write
+        let exposed = open.join("exposed");
+        fs::write(&exposed, "radio.example.com:8000/testdj\n").unwrap();
+        chmod(&exposed, 0o600);
+        symlink(&exposed, safe.join("to-exposed")).unwrap();
+        assert!(matches!(
+            lookup(Some(safe.join("to-exposed")), &k).error,
+            Some(LoadError::Unsafe(_))
+        ));
+        chmod(&open, 0o755);
+        let _ = fs::remove_dir_all(safe);
+        let _ = fs::remove_dir_all(open);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_is_refused_without_blocking() {
+        let (dir, _) = temp_file("fifo", "", 0o600);
+        let fifo = dir.join("fifo");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(made.success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let k = key("radio.example.com:8000/testdj");
+        let f = fifo.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(lookup(Some(f), &k));
+        });
+        let l = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("opening a FIFO must not block");
+        match l.error {
+            Some(LoadError::Unsafe(m)) => assert!(m.contains("regular file"), "{m}"),
+            e => panic!("{e:?}"),
+        }
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

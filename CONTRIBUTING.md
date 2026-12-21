@@ -105,7 +105,7 @@ One library crate (`src/lib.rs`) with two thin binaries: `stream-tools` (`src/ma
 | `tests/` | The end-to-end suite: `fake_icecast.py`, `make_fixtures.sh`, `run_faults.sh` |
 | `scripts/` | `third_party_licenses.py` and its vendored fallback texts |
 
-The Rust dependencies are deliberately few: `rustls` (with `ring`) and `webpki-roots` for TLS without OpenSSL, so the Linux build can be fully static; `x509-parser` for certificate expiry; `ebur128` for loudness and true peak; `rustfft` for bandwidth; `crossterm` for the dashboard; plus `clap`, `serde_json`, `chrono`, `regex`, `url` and `ctrlc`. ffmpeg is a runtime dependency that we run as a separate process, never link.
+The Rust dependencies are deliberately few: `rustls` (with `ring`) and `webpki-roots` for TLS without OpenSSL, so the Linux build can be fully static; `x509-parser` for certificate expiry; `ebur128` for loudness and true peak; `rustfft` for bandwidth; `crossterm` for the dashboard; plus `clap`, `serde_json`, `jiff`, `regex`, `url` and `ctrlc`, and on Unix `libc` (for `geteuid` and `O_NONBLOCK` in the targets-file checks; it was already in the tree). ffmpeg is a runtime dependency that we run as a separate process, never link.
 
 ### Things to know
 

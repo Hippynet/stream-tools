@@ -174,7 +174,7 @@ So the usual sequence is: run the command without a mode and read the plan; `--c
 
 #### The targets file
 
-`send` reads the file named by `STREAM_TOOLS_TARGETS`, or else `$XDG_CONFIG_HOME/stream-tools/send-targets`, or else `~/.config/stream-tools/send-targets`. Each line holds one target, `host:port/mount`, then optionally whitespace and a label. `#` starts a comment, and blank lines are ignored.
+`send` reads the file named by `STREAM_TOOLS_TARGETS`, or else `$XDG_CONFIG_HOME/stream-tools/send-targets`, or else `~/.config/stream-tools/send-targets`. Each line holds one target, `host:port/mount`, then optionally whitespace and a label. A `#` at the start of a line or after whitespace starts a comment, and blank lines are ignored. A `#` inside a target (`radio.example.com:8000/live#old`) is an error, not a comment.
 
 ```text
 # Servers and mounts stream-tools send may connect to. Kept by hand.
@@ -183,9 +183,9 @@ radio.example.com:8000/testdj    staging DJ input
 127.0.0.1:8000/live              Icecast on this machine
 ```
 
-- The host matches in any case (an IPv6 address goes in brackets). The port is always written out, even 80 or 443. The mount must match exactly, case included, as the URL's path (percent-encoded where the URL needs it). The scheme isn't part of a target.
+- The host matches in any case (an IPv6 address goes in brackets). The port is always written out, even 80 or 443. The mount must match exactly, case included, as the URL's path (percent-encoded where the URL needs it). The scheme isn't part of a target, so `send` refuses `http://` to port 443 and `https://` to port 80 (exit 3): a target listed as `radio.example.com:443/live` can't be sent the password unencrypted. On other ports, check the plan's `scheme` line, which says when the password would cross the network unencrypted.
 - **A person keeps this file, by hand.** stream-tools never creates or changes it. Tools, scripts and automated agents must never edit it: adding a line is the decision that test signals may be sent to that mount, and it belongs to a person.
-- It must be a regular file that only its owner can change: `send` refuses one that its group or others can write (fix it with `chmod 600`). It is read up to 64 KB. A line that isn't a valid target makes the whole file unusable until it's fixed. Labels are treated as data: control characters are replaced and they're cut to 80 characters before they're shown.
+- Only you (or root) may be able to change it. `send` refuses a file that isn't a regular file (a symlink to one is followed), that belongs to another user, or that its group or others can write (fix it with `chmod 600`). It also refuses the file if the directory it's in (and, through a symlink, the directory it really is in) belongs to another user, or its group or others can write to it without the sticky bit, since then the file could be replaced. These checks use the owner and mode bits only: on macOS, don't give other users write access through ACLs (`ls -le` shows them). It is read up to 64 KB. A line that isn't a valid target makes the whole file unusable until it's fixed. Labels are treated as data: control characters are replaced and they're cut to 80 characters before they're shown.
 
 ### Usage
 
