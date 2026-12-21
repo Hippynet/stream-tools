@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fake Icecast/Shoutcast server for testing streamprobe.
+"""Fake Icecast/Shoutcast server for testing streamprobe and stream-tools send.
 
     sh tests/make_fixtures.sh
     python3 tests/fake_icecast.py [fixtures_dir] [port]      # default tests/fixtures 18765
@@ -20,14 +20,29 @@ with ICY metadata. Fault injection by wall-clock offset from server start.
   /listen.pls  playlist -> /faults
   /page        HTML page
   anything else 404
+
+Source mounts (stream-tools send), relayed live to listeners, like Icecast:
+  PUT or SOURCE /live*   source:hackme (else 401); 403 "Mountpoint in use"
+               while a source is connected; 100 Continue for PUT with
+               Expect: 100-continue, else 200 OK
+  /live*-legacy        refuses PUT with 405 (only SOURCE works)
+  /live*-swapped       relayed with left and right swapped (via ffmpeg)
+  /live*-mono          relayed as mono, left + right summed (via ffmpeg)
+  GET /live*           the relayed stream (404 with no source connected)
+  GET /admin/sources   JSON: per mount, source connections, methods and
+                       audio bytes received after the request head
 """
+import base64
+import json
+import os
+import queue
 import socket
 import socketserver
+import subprocess
 import sys
 import threading
 import time
 
-import os
 DIR = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "fixtures")
 PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 18765
 STALL_AT, STALL_LEN, DROP_AT = 78.0, 8.0, 100.0
@@ -43,6 +58,61 @@ MOUNTS = {"/faults": ("faults.mp3", 128, "audio/mpeg", True),
 HLS_SEG = 4  # seconds per segment (make_fixtures.sh)
 DATA = {}
 dropped = set()
+SOURCE_AUTH = "Basic " + base64.b64encode(b"source:hackme").decode()
+SOURCES = {}  # mount -> Relay, while a source is connected
+STATS = {}  # mount -> {"connections": n, "methods": [...], "bytes": n}
+LOCK = threading.Lock()
+PAN = {"-swapped": "pan=stereo|c0=c1|c1=c0",
+       "-mono": "pan=stereo|c0=0.5*c0+0.5*c1|c1=0.5*c0+0.5*c1"}
+
+
+class Relay:
+    """One source's audio, fanned out to its listeners (with a 64 KB burst)."""
+
+    def __init__(self, ctype):
+        self.ctype, self.burst, self.listeners, self.lock = ctype, b"", [], threading.Lock()
+
+    def push(self, data):
+        with self.lock:
+            self.burst = (self.burst + data)[-65536:]
+            for q in self.listeners:
+                q.put(data)
+
+    def listen(self):
+        q = queue.Queue()
+        with self.lock:
+            q.put(self.burst)
+            self.listeners.append(q)
+        return q
+
+    def unlisten(self, q):
+        with self.lock:
+            if q in self.listeners:
+                self.listeners.remove(q)
+
+    def close(self):
+        with self.lock:
+            for q in self.listeners:
+                q.put(None)
+
+
+def transcoder(pan, relay):
+    """ffmpeg re-encoding the source with a channel change, feeding the relay."""
+    ff = subprocess.Popen(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-probesize", "65536",
+         "-analyzeduration", "500000", "-f", "mp3", "-i", "pipe:0", "-af", pan,
+         "-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3", "-write_xing", "0",
+         "-id3v2_version", "0", "-flush_packets", "1", "pipe:1"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    def pump():
+        while True:
+            d = ff.stdout.read1(16384)
+            if not d:
+                return
+            relay.push(d)
+    threading.Thread(target=pump, daemon=True).start()
+    return ff
 
 
 def title_at(off):
@@ -62,9 +132,25 @@ class H(socketserver.BaseRequestHandler):
             if not c:
                 return
             req += c
-        line = req.split(b"\r\n")[0].decode()
-        path = line.split()[1]
+        head, _, rest = req.partition(b"\r\n\r\n")
+        line = head.split(b"\r\n")[0].decode()
+        method, path = line.split()[0], line.split()[1]
+        headers = {}
+        for h in head.split(b"\r\n")[1:]:
+            k, _, v = h.decode("latin-1").partition(":")
+            headers[k.strip().lower()] = v.strip()
         meta = b"icy-metadata: 1" in req.lower()
+        if method in ("PUT", "SOURCE") and path.startswith("/live"):
+            self.source(s, method, path, headers, rest)
+            return
+        if path.startswith("/live") and path in SOURCES:
+            self.listener(s, SOURCES[path])
+            return
+        if path == "/admin/sources":
+            with LOCK:
+                body = json.dumps(STATS).encode()
+            s.sendall(b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n" + body)
+            return
         if path == "/listen.pls":
             body = f"[playlist]\nNumberOfEntries=1\nFile1=http://127.0.0.1:{PORT}/faults\n"
             s.sendall(f"HTTP/1.0 200 OK\r\nContent-Type: audio/x-scpls\r\n\r\n{body}".encode())
@@ -150,6 +236,73 @@ class H(socketserver.BaseRequestHandler):
                     time.sleep(d)
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
+
+    def source(self, s, method, mount, headers, rest):
+        with LOCK:
+            st = STATS.setdefault(mount, {"connections": 0, "methods": [], "bytes": 0})
+            st["connections"] += 1
+            st["methods"].append(method)
+        if method == "PUT" and mount.endswith("-legacy"):
+            s.sendall(b"HTTP/1.0 405 Method Not Allowed\r\n\r\n")
+            return
+        if headers.get("authorization") != SOURCE_AUTH:
+            s.sendall(b"HTTP/1.0 401 Authentication Required\r\n"
+                      b"WWW-Authenticate: Basic realm=\"Icecast2 Server\"\r\n\r\nYou need to authenticate\r\n")
+            return
+        with LOCK:
+            if mount in SOURCES:
+                s.sendall(b"HTTP/1.0 403 Forbidden\r\nContent-Type: text/html\r\n\r\n<b>Mountpoint in use</b>")
+                return
+            relay = SOURCES[mount] = Relay(headers.get("content-type", "audio/mpeg"))
+        ff = None
+        try:
+            if "100-continue" in headers.get("expect", "").lower():
+                s.sendall(b"HTTP/1.1 100 Continue\r\nContent-Length: 0\r\n\r\n")
+            else:
+                s.sendall(b"HTTP/1.0 200 OK\r\n\r\n")
+            pan = next((v for k, v in PAN.items() if mount.endswith(k)), None)
+            if pan:
+                ff = transcoder(pan, relay)
+            data = rest
+            while True:
+                if data:
+                    with LOCK:
+                        st["bytes"] += len(data)
+                    if ff:
+                        ff.stdin.write(data)
+                        ff.stdin.flush()
+                    else:
+                        relay.push(data)
+                data = s.recv(65536)
+                if not data:
+                    break
+        except OSError:
+            pass
+        finally:
+            with LOCK:
+                SOURCES.pop(mount, None)
+            if ff:
+                try:
+                    ff.stdin.close()
+                except OSError:
+                    pass
+                ff.kill()
+            relay.close()
+
+    def listener(self, s, relay):
+        q = relay.listen()
+        try:
+            s.sendall(f"HTTP/1.0 200 OK\r\nContent-Type: {relay.ctype}\r\n"
+                      f"icy-name: Fake relay\r\nServer: FakeIcecast 0.1\r\n\r\n".encode())
+            while True:
+                d = q.get()
+                if d is None:
+                    return
+                s.sendall(d)
+        except OSError:
+            return
+        finally:
+            relay.unlisten(q)
 
     def hls(self, s, path):
         name = path.split("?")[0].rsplit("/", 1)[-1]
