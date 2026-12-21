@@ -4,6 +4,11 @@ All notable changes to streamprobe are recorded here. The format follows [Keep a
 
 ## [Unreleased]
 
+### Added
+
+- `stream-tools`, a second binary with subcommands: `stream-tools probe` is `streamprobe` (same options, output, JSON and exit codes), and `streamprobe` stays as it is. Release archives (now `stream-tools-<version>-<platform>.tar.gz`) and the installer ship both.
+- `stream-tools send`: streams a generated test signal to an Icecast server (or Liquidsoap harbor) as a source client, for end-to-end tests. Signals: `tone` (1 kHz at -18 dBFS, or `tone:FREQ`), `glits` (EBU/BBC left/right identification), `sweep`, `pink` and `silence`, encoded by ffmpeg to MP3 or AAC. The source connection is made by stream-tools itself (`PUT`, falling back to `SOURCE`), so the password, read from an environment variable, stdin or a prompt, never appears on a command line. `--check-only` logs in and disconnects before any audio is sent. JSON output with `--json`; exit codes 0 accepted / sent, 1 ended early, 2 refused, 3 could not connect.
+
 ### Changed
 
 - The project is now called **stream-tools** (the repository moved from `Hippynet/stream-quality-probe` to `Hippynet/stream-tools`; GitHub redirects the old URLs). `streamprobe` keeps working exactly as before.

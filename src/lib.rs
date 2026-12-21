@@ -1,6 +1,7 @@
 //! stream-tools: test internet radio streams end to end.
 //!
 //!   stream-tools probe <URL> …   live diagnostics for a stream (also installed as `streamprobe`)
+//!   stream-tools send <URL> …    stream a generated test signal to a server as a source
 //!
 //! The two binaries (`stream-tools` and `streamprobe`) are thin wrappers
 //! around this library.
@@ -23,6 +24,8 @@ mod live;
 mod net;
 mod probe;
 mod report;
+mod send;
+mod signal;
 mod state;
 mod timeline;
 mod ui;
@@ -53,12 +56,15 @@ struct Cli {
 enum Cmd {
     /// Live diagnostics for a stream: connection, format, audio and delivery (same as `streamprobe`)
     Probe(probe::ProbeArgs),
+    /// Stream a generated test signal (tone, GLITS, sweep, noise) to a server as a source client
+    Send(send::SendArgs),
 }
 
 /// `stream-tools <command> …`
 pub fn stream_tools_main() -> ! {
     match Cli::parse().cmd {
         Cmd::Probe(a) => probe::run(a),
+        Cmd::Send(a) => send::run(a),
     }
 }
 
