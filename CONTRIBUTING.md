@@ -40,6 +40,8 @@ CI runs formatting, clippy and the unit tests on Linux and macOS, `cargo check` 
 
 `make test-faults` is the real regression test. `tests/make_fixtures.sh` uses ffmpeg to generate synthetic MP3s with known faults, plus HLS segments in `tests/fixtures/hls/`. `tests/fake_icecast.py` serves them as live Icecast/Shoutcast and HLS streams, and `tests/run_faults.sh` runs streamprobe against each one. It asserts that every expected finding code appears, and that clean streams don't raise false alarms such as `frame_sync` or `decode_errors`.
 
+The fake server also takes sources on `/live*` mounts (user `source`, password `hackme`) and relays them to listeners like Icecast, re-encoding `*-swapped` mounts with left and right swapped and `*-mono` mounts summed to mono; `*-legacy` mounts refuse `PUT`. The suite sends GLITS and a tone to it with `stream-tools send` and checks them with `--expect` (found, swapped, mono, wrong frequency, no false alarm on programme audio), and checks `--check-only` against a good and a wrong password, a mount in use, the `SOURCE` fallback and a closed port. `GET /admin/sources` reports what each source sent, which is how the suite checks that `--check-only` sends no audio.
+
 The main `/faults` stream plays stereo, then dual mono, out of phase, silence, left channel only and clipping. It stalls at 78 s and drops the connection at 100 s. Other mounts cover a low-quality source re-encoded at a higher bitrate, a mono-encoded stream, a wrong `Content-Type`, a wrong `icy-metaint` (metadata left inside the audio), a live sliding-window HLS stream, a `.pls` playlist, a 404 and an HTML page.
 
 It isn't part of CI because it needs ffmpeg and streams in real time. Run it locally before every release, and whenever you change analysis, networking, decoding or findings.
@@ -87,6 +89,9 @@ One library crate (`src/lib.rs`) with two thin binaries: `stream-tools` (`src/ma
 | --- | --- |
 | `src/lib.rs` | The `stream-tools` command line (subcommands) and the entry points for both binaries |
 | `src/probe.rs` | The probe: command-line options, wiring the threads together, the main loop (dashboard or non-interactive), exit codes, saving reports |
+| `src/send.rs` | `send`: the source client (`PUT` / `SOURCE` requests, the server's answer, `--check-only`), the password sources, the ffmpeg encoder and the send loop |
+| `src/signal.rs` | The test signals: parsing `tone:FREQ` etc., and the ffmpeg lavfi graph for each |
+| `src/expect.rs` | `--expect`: the tone (Goertzel) and GLITS pattern detection, and its bookkeeping in `State` |
 | `src/net.rs` | A raw-socket HTTP/ICY client. It isn't an HTTP library because Shoutcast answers `ICY 200 OK`. Handles redirects, TLS with timings, certificate errors and expiry, `.pls` / `.m3u` / `.xspf` / HLS detection, the internal-address guard, ICY metadata demuxing, and the reader thread that feeds ffmpeg and reconnects |
 | `src/frames.rs` | Frame-header analysis of the bytes as received, before decoding: MPEG-1/2/2.5 Layer I/II/III and AAC ADTS (version, layer, CBR/VBR, channel mode, CRC, emphasis), sync losses, ID3 tags, format changes; recognises Ogg and FLAC containers |
 | `src/decoder.rs` | Spawns ffmpeg (f32le stereo 44.1 kHz on stdout) and parses its stderr for the input description and decoder errors; runs ffprobe on the first 256 KB received, via stdin |
@@ -103,10 +108,11 @@ The Rust dependencies are deliberately few: `rustls` (with `ring`) and `webpki-r
 
 ### Things to know
 
-- **Thresholds live in `src/state.rs`.** `STALL_SEC` is 5 s on purpose. Some CDNs and proxies (openresty-based ones, for example) legitimately send a 16 KB chunk only every 2 s or so. Gaps that listeners actually hear are caught by the buffer model (`underrun`), not by stalls.
+- **Thresholds live in `src/state.rs`** (those for `--expect` in `src/expect.rs`). `STALL_SEC` is 5 s on purpose. Some CDNs and proxies (openresty-based ones, for example) legitimately send a 16 KB chunk only every 2 s or so. Gaps that listeners actually hear are caught by the buffer model (`underrun`), not by stalls.
 - **Decoder errors right after a start are noise.** Errors within `STARTUP_GRACE_SEC` of audio starting, or of a reconnect, come from joining the stream mid-frame. They're counted separately as `startup_sync_errors_ignored`. Errors logged after a stop was requested are ignored too, because we cut the stream off ourselves.
 - **The codec comes from the bytes**, as decoded by ffmpeg and parsed by `frames.rs`, never from the `Content-Type` header. ffprobe also reads bytes (on stdin, never its own connection), and its profile is used only when its codec agrees with ours. That's what makes `content_type_mismatch` possible.
 - **HLS is different.** In HLS mode (`mode: direct` in the report), ffmpeg reads the URL itself, restricted by `PROTOCOL_WHITELIST`: there are no ICY headers, no metadata and no byte counts, and the realtime ratio is `None` because segments arrive in bursts. The internal-address guard doesn't cover the segment URLs ffmpeg fetches (see SECURITY.md).
+- **The source password is secret.** In `send` it lives only in `read_password()` and `source_request()`: never pass it to ffmpeg or any other process, never put it in an error message, an event or the JSON, and never print the request head. The unit tests check this.
 - **Everything from the network is hostile.** Code that parses server data (`net.rs`, `frames.rs`) must never panic, must keep its buffers bounded and must give up after a deadline. Server text goes through `state::cap()` (which also replaces control and bidi-override characters via `clean()`) before it's stored, and any JSON path it reaches must be listed in `untrusted_fields`. Decisions in the internal-address guard must never depend on DNS.
 - **Dashboard output:** with the terminal in raw mode, lines need `\r\n`. `term_size()` falls back to `COLUMNS`/`LINES` when a pseudo-terminal reports 0×0.
 - **Audio caveats:** HE-AAC's SBR makes the bandwidth look full even at low bitrates. Mono content is normal for speech.

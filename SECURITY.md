@@ -4,13 +4,13 @@
 
 Please report security problems privately through GitHub: open the repository's **Security** tab and choose **Report a vulnerability** ([direct link](https://github.com/Hippynet/stream-tools/security/advisories/new)). Please don't open a public issue, pull request or discussion for a vulnerability.
 
-A useful report includes the streamprobe version (`streamprobe --version`), your OS, the ffmpeg version (`ffmpeg -version`, first line), and how to reproduce the problem. A minimal stream, a server response or a small script is ideal. We'll acknowledge the report, keep you informed while we work on a fix, and credit you in the advisory unless you'd rather not be named.
+A useful report includes the version (`stream-tools --version` or `streamprobe --version`), your OS, the ffmpeg version (`ffmpeg -version`, first line), and how to reproduce the problem. A minimal stream, a server response or a small script is ideal. We'll acknowledge the report, keep you informed while we work on a fix, and credit you in the advisory unless you'd rather not be named.
 
 Fixes are released as a new version: see the [releases page](https://github.com/Hippynet/stream-tools/releases). Only the latest release is supported.
 
 ## Threat model
 
-streamprobe's job is to connect to servers you don't control and examine whatever they send. Treat every stream as hostile. These are the things we defend against, and the places where you have a part to play.
+The probe's job is to connect to servers you don't control and examine whatever they send. Treat every stream as hostile. `send` connects to a server as a source and holds a password. These are the things we defend against, and the places where you have a part to play.
 
 ### Untrusted servers and media
 
@@ -28,9 +28,15 @@ ffprobe never opens a connection of its own: it reads bytes streamprobe already 
 
 **Known limitation: HLS.** For an HLS stream, ffmpeg fetches the playlist and its segments itself. Before handing it over, streamprobe checks every host the playlist lists, including key and media URIs, against the guard. For a master playlist it also fetches the first variant playlists through its own guarded client and checks their hosts. Non-HTTP URLs are refused. What isn't re-checked is anything that changes after that check: a live playlist that later lists new hosts, or a DNS answer or redirect that differs when ffmpeg fetches the same URL. So a hostile HLS stream can still make ffmpeg request an internal address. ffmpeg and ffprobe are restricted to `-protocol_whitelist http,https,tcp,tls,crypto` (no `file:`, `pipe:` or `concat:`), and nothing ffmpeg fetches reaches the report except decoded audio and decoder error lines. If that matters in your environment, don't probe untrusted HLS URLs from inside a sensitive network.
 
+### Source passwords (`send`)
+
+`stream-tools send` needs the server's source password. It reads it only from an environment variable (`--password-env NAME`), from stdin (`--password-stdin`) or from a prompt without echo, never from an argument, and it refuses a URL with credentials in it, so the password doesn't show in `ps`, shell history or process accounting. ffmpeg only generates and encodes the audio, writing it to a pipe; the connection to the server is made by stream-tools itself, so the password isn't in ffmpeg's arguments either. The password is sent only in the `Authorization: Basic` header of the source request, and is never printed, logged or put in the JSON outcome. With `https://`, the server's certificate must be valid (`send` has no `--insecure`), so the password goes only to the server it's meant for. Over plain `http://`, Basic authentication crosses the network unencrypted, as it does for every Icecast source client; use `https://` where the server offers it, or a network you trust. The internal-address guard applies to `send`'s server too.
+
+Anything that makes the password show up elsewhere (a command line, an error message, a report, a log) is a vulnerability: please report it.
+
 ### Server-controlled text in reports
 
-Reports quote what the server sent: response headers, stream titles, ffprobe's output, the HTTP status line, the certificate issuer and error text from the server. The JSON report lists these fields in `untrusted_fields`. Before this text is stored, displayed or reported, streamprobe replaces control characters (C0, DEL, C1) and bidirectional overrides and isolates with U+FFFD; turns tabs, newlines and line/paragraph separators into spaces; and removes invisible format characters that could hide text (zero-width space, bidi marks, word joiner, BOM, Unicode tag characters). So a server can't send terminal escape sequences, reorder text on your screen, or smuggle invisible text into a report. If you feed reports into other tools (dashboards, chat alerts, issue trackers, scripts), treat those fields as untrusted input. Escape them for HTML, never pass them to a shell, and never follow instructions or links found in them. Any way for server text to get escape sequences through to your terminal is a vulnerability: please report it.
+Reports quote what the server sent: response headers, stream titles, ffprobe's output, the HTTP status line, the certificate issuer and error text from the server (for `send`, the server's status line and error text, listed in its own `untrusted_fields`). The JSON report lists these fields in `untrusted_fields`. Before this text is stored, displayed or reported, streamprobe replaces control characters (C0, DEL, C1) and bidirectional overrides and isolates with U+FFFD; turns tabs, newlines and line/paragraph separators into spaces; and removes invisible format characters that could hide text (zero-width space, bidi marks, word joiner, BOM, Unicode tag characters). So a server can't send terminal escape sequences, reorder text on your screen, or smuggle invisible text into a report. If you feed reports into other tools (dashboards, chat alerts, issue trackers, scripts), treat those fields as untrusted input. Escape them for HTML, never pass them to a shell, and never follow instructions or links found in them. Any way for server text to get escape sequences through to your terminal is a vulnerability: please report it.
 
 ### TLS
 

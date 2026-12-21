@@ -1,14 +1,20 @@
-# streamprobe
+# stream-tools
 
-Live diagnostics for internet radio streams. Give `streamprobe` a stream URL and it connects the way a listener's player would, decodes the audio and tells you what's wrong: connection and TLS problems, a wrong format or wrong headers, mono, out-of-phase or one-sided audio, clipping, poor audio quality, dead air, stalls, buffering and disconnects. A timeline of the whole session shows *when* each problem happened.
+A small toolkit for testing internet radio streams end to end: generate a known test signal, send it to a server as a source, and check that listeners get exactly that.
 
-It's for radio engineers, station operators and stream hosting providers. It works with Icecast, Shoutcast and HLS. It runs as a live terminal dashboard, or writes a JSON report for scripts and monitoring.
+- **`streamprobe`** (also `stream-tools probe`): live diagnostics for a stream. Give it a stream URL and it connects the way a listener's player would, decodes the audio and tells you what's wrong: connection and TLS problems, a wrong format or wrong headers, mono, out-of-phase or one-sided audio, clipping, poor audio quality, dead air, stalls, buffering and disconnects. A timeline of the whole session shows *when* each problem happened.
+- **`stream-tools send`**: streams a generated test signal (a 1 kHz line-up tone, GLITS left/right identification, a sweep, pink noise or silence) to an Icecast server or Liquidsoap harbor as a source client. `--check-only` tests the port, mount and password without going on air.
+- **`--expect`**: tells the probe which test signal to listen for, and checks that it arrives: from when, at what level, and with left and right the right way round.
+
+It's for radio engineers, station operators and stream hosting providers. The probe works with Icecast, Shoutcast and HLS, and runs as a live terminal dashboard or writes a JSON report for scripts and monitoring.
 
 ```bash
-streamprobe https://stream.example.com/live
+streamprobe https://stream.example.com/live                                    # what's wrong with this stream?
+stream-tools send http://stream.example.com:8000/test --signal glits -d 120    # send GLITS for 2 minutes (asks for the password)
+streamprobe https://stream.example.com/test --expect glits -t 60               # ...and check that's what listeners get
 ```
 
-It's a single binary for macOS and Linux. The only runtime dependency is [ffmpeg](https://ffmpeg.org/), which it runs to decode the audio.
+Both are single binaries for macOS and Linux, and every release ships both. The only runtime dependency is [ffmpeg](https://ffmpeg.org/), which they run to decode and to generate audio.
 
 ## Screenshots
 
@@ -44,14 +50,14 @@ Every problem becomes a finding with a stable code, such as `dead_air`, `underru
 curl -fsSL https://raw.githubusercontent.com/Hippynet/stream-tools/main/install.sh | sh
 ```
 
-The [installer](install.sh) is a short POSIX shell script; you can read it before you run it. It downloads the latest release for your platform from [GitHub Releases](https://github.com/Hippynet/stream-tools/releases), checks it against the release's `SHA256SUMS` and installs `streamprobe` into the first writable directory of `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin`. It needs no GitHub account.
+The [installer](install.sh) is a short POSIX shell script; you can read it before you run it. It downloads the latest release for your platform from [GitHub Releases](https://github.com/Hippynet/stream-tools/releases), checks it against the release's `SHA256SUMS` and installs `stream-tools` and `streamprobe` into the first writable directory of `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin`. It needs no GitHub account.
 
 - To pin a version: `curl -fsSL …/install.sh | sh -s 0.1.0.1`
 - To choose the directory: `curl -fsSL …/install.sh | DEST="$HOME/bin" sh`
 
 ### ffmpeg
 
-streamprobe needs `ffmpeg` on your `PATH`. `ffprobe`, which comes with ffmpeg, is optional and adds extra stream details.
+Both programs need `ffmpeg` on your `PATH`. `ffprobe`, which comes with ffmpeg, is optional and adds extra stream details to the probe. `send` uses ffmpeg's `libmp3lame` encoder for MP3 (in most builds) or its built-in AAC encoder.
 
 | System | Command |
 | --- | --- |
@@ -64,15 +70,15 @@ Keep ffmpeg up to date: streamprobe feeds it audio from servers you don't contro
 
 ### By hand
 
-Download `streamprobe-<version>-<platform>.tar.gz` and `SHA256SUMS` from the [releases page](https://github.com/Hippynet/stream-tools/releases). `<platform>` is `macos-universal`, `linux-x86_64` or `linux-arm64`. Then:
+Download `stream-tools-<version>-<platform>.tar.gz` and `SHA256SUMS` from the [releases page](https://github.com/Hippynet/stream-tools/releases). `<platform>` is `macos-universal`, `linux-x86_64` or `linux-arm64`. (Releases from before the rename, 0.1.0.x, are `streamprobe-<version>-<platform>.tar.gz` and hold only `streamprobe`.) Then:
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS          # macOS: shasum -a 256 -c --ignore-missing SHA256SUMS
-tar -xzf streamprobe-*-linux-x86_64.tar.gz
-sudo install -m 0755 streamprobe /usr/local/bin/
+tar -xzf stream-tools-*-linux-x86_64.tar.gz
+sudo install -m 0755 stream-tools streamprobe /usr/local/bin/
 ```
 
-Each archive contains the binary, this README, the two licence files and `THIRD_PARTY_LICENSES.txt`. The macOS binary is ad-hoc signed but not notarised. If you downloaded it with a web browser, clear the quarantine flag once: `xattr -d com.apple.quarantine streamprobe`.
+Each archive contains both binaries, this README, the two licence files and `THIRD_PARTY_LICENSES.txt`. The macOS binaries are ad-hoc signed but not notarised. If you downloaded them with a web browser, clear the quarantine flag once: `xattr -d com.apple.quarantine stream-tools streamprobe`.
 
 ### From source
 
@@ -82,9 +88,11 @@ You need Rust 1.88 or later:
 cargo install --locked --git https://github.com/Hippynet/stream-tools
 ```
 
-A source build reports the Cargo version (e.g. `0.1.0`) from `--version`; release binaries report the full release tag (e.g. `0.1.0.0`).
+That installs both binaries. A source build reports the Cargo version (e.g. `0.1.0`) from `--version`; release binaries report the full release tag (e.g. `0.1.0.0`).
 
 ## Usage
+
+`streamprobe <URL> …` and `stream-tools probe <URL> …` are the same command, with the same options, output and exit codes.
 
 ```bash
 streamprobe <URL>                    # live dashboard until q / Ctrl-C, then a report
@@ -94,6 +102,7 @@ streamprobe <URL> -t 60 --json       # JSON report on stdout, progress on stderr
 streamprobe <URL> --no-ui            # no dashboard: events and a status line every 10 s
 streamprobe <URL> --insecure         # carry on past a bad TLS certificate (still reported)
 streamprobe <URL> --allow-internal   # probe a server on a private network by hostname
+streamprobe <URL> --expect glits     # check that listeners get the GLITS test signal (see below)
 ```
 
 `<URL>` can be an Icecast or Shoutcast mount, a `.pls` / `.m3u` / `.xspf` playlist (followed automatically) or an HLS `.m3u8`. Without a scheme, `http://` is assumed.
@@ -107,6 +116,7 @@ streamprobe <URL> --allow-internal   # probe a server on a private network by ho
 | `--live-json` | For GUI front ends: stream state as JSON lines on stdout until `-t` or Ctrl-C (see [Live JSON for front ends](#live-json-for-front-ends)) |
 | `--insecure` | Continue if the TLS certificate is invalid. The problem is still reported as `tls_cert` |
 | `--allow-internal` | Allow connections to private, loopback and link-local addresses (see [The internal-address guard](#the-internal-address-guard)) |
+| `--expect SIGNAL` | Check that listeners get this test signal: `tone`, `tone:FREQ` or `glits` (see [End-to-end tests](#end-to-end-tests)) |
 | `-V, --version` / `-h, --help` | Version / help |
 
 ### The dashboard
@@ -139,7 +149,71 @@ On a short terminal, the event log shrinks first, then the optional metadata lin
 - Each run is one more listener on the server. Mind the listener limit if you run many probes at once.
 - HE-AAC (AAC+) rebuilds high frequencies with SBR, so its bandwidth looks full even at low bitrates. Mono content is normal for speech.
 
+## Sending a test signal
+
+`stream-tools send` connects to an Icecast server (or a Liquidsoap harbor input) as a source client and streams a test signal that ffmpeg generates and encodes.
+
+```bash
+stream-tools send <URL> --check-only --password-env ICE_PASS   # log in, then hang up before any audio
+stream-tools send <URL> -s tone -d 60 --password-env ICE_PASS  # 1 kHz at -18 dBFS for a minute
+stream-tools send <URL> -s glits -d 300 --password-stdin < pw  # GLITS for 5 minutes, password from a file
+stream-tools send <URL> -s tone:440 -d 30 --codec aac -b 64    # in a terminal, it asks for the password
+```
+
+`<URL>` is the server and mount point, e.g. `http://stream.example.com:8000/test`, or `https://` for TLS (the certificate must be valid: `send` has no `--insecure`, because the password must only go to the right server).
+
+| Signal | What it is |
+| --- | --- |
+| `tone` | 1 kHz on both channels at -18 dBFS (the EBU R68 alignment level: the sine's peak is 18 dB below full scale) |
+| `tone:FREQ` | the same at FREQ Hz (20 to 20000) |
+| `glits` | EBU/BBC GLITS line-up tone: 1 kHz at -18 dBFS in 4 s cycles. At the start of each cycle the left channel breaks for 250 ms; 250 ms after it returns, the right channel breaks for 250 ms, has tone for 250 ms and breaks again for 250 ms. So you can hear (and `--expect` can tell) which side is which. The break edges are 2 ms raised-cosine ramps, so nothing clicks |
+| `sweep` | a logarithmic sweep from 20 Hz to 20 kHz over 20 s, repeating, at -18 dBFS |
+| `pink` | pink noise at -18 dBFS RMS, independent on each channel |
+| `silence` | digital silence (tests a server's or player's handling of a silent source) |
+
+| Option | Meaning |
+| --- | --- |
+| `-s, --signal SIGNAL` | The signal (default `tone`) |
+| `-d, --duration SEC` | How long to send, at most 600 s. Required unless `--check-only` |
+| `--check-only` | Connect, send the source request, read the server's answer and disconnect before sending any audio: tests the address, port, mount and password without putting anything on air |
+| `-u, --user NAME` | Source user name (default `source`) |
+| `--password-env NAME` | Read the password from the environment variable `NAME` |
+| `--password-stdin` | Read the password from the first line of stdin |
+| `--codec mp3\|aac`, `-b, --bitrate KBPS` | Encoding (default MP3 at 128 kb/s; 32 to 320) |
+| `--method auto\|put\|source` | `PUT` (Icecast 2.4 and later, Liquidsoap) or the legacy `SOURCE` method (older Icecast). `auto`, the default, tries `PUT` and falls back to `SOURCE` if the server doesn't take it |
+| `--json` | Print the outcome as JSON on stdout. Progress goes to stderr |
+| `--allow-internal` | Allow private, loopback and link-local addresses, as for the probe |
+
+**The password never appears on a command line.** It comes from an environment variable, stdin, or a prompt (without echo) when you run `send` in a terminal, never from an argument, and a URL with credentials in it is refused. ffmpeg only generates and encodes the audio; the connection to the server is made by `stream-tools` itself, so the password isn't in ffmpeg's arguments either, where `ps` would show it. It is sent only in the `Authorization` header, and never printed or put in the JSON. Over plain `http://` that header crosses the network unencrypted, as it does for every Icecast source client: use `https://` where the server offers it.
+
+The mount is announced as unlisted (`Ice-Public: 0`), named "stream-tools test signal". Note that `--check-only` does connect as a source for a moment: the server runs any on-connect and on-disconnect scripts, and if the mount is the fallback-override target of another mount, its listeners may be moved for that moment.
+
+| Exit code | `result` in the JSON | Meaning |
+| --- | --- | --- |
+| `0` | `accepted` / `sent` | The server accepted the source (`--check-only`), or the signal was sent for the whole duration (or until you pressed Ctrl-C) |
+| `1` | `dropped` | Accepted, but the connection ended early: the server closed it (another source took over, an admin kicked it, a limit) or stopped taking data |
+| `2` | `refused` / `mount_in_use` | Wrong user name or password (`401`), mount already in use (`403`), or another HTTP error; `code` holds `http_NNN` and `server_said` the server's words |
+| `3` | `connect_failed` / `encoder_failed` | Couldn't connect or got no answer (`code`: `dns_failed`, `tcp_failed`, `tls_cert`, `blocked_internal`, `no_response`, …), or ffmpeg is missing or failed |
+
+Shoutcast's own source protocols (the v1 password line and v2 Ultravox) aren't supported yet. A Shoutcast server that also accepts Icecast-style sources works.
+
+## End-to-end tests
+
+Send a test signal to the mount, and run the probe with `--expect` on the public stream URL, from wherever listeners are:
+
+```bash
+stream-tools send http://source.example.com:8000/test -s glits -d 120 --password-env ICE_PASS &
+streamprobe https://stream.example.com/test --expect glits -t 60 --json > report.json
+jq '.expect' report.json
+```
+
+`--expect tone` (or `tone:FREQ`) checks that the tone is there on both channels, from when (seconds after the probe started) and at what level. `--expect glits` also checks that left and right are the right way round. Problems become findings (see [docs/FINDINGS.md](docs/FINDINGS.md#expected-signal---expect)): `channels_swapped`, `expected_signal_mono` (the chain sums or copies to mono), `expected_signal_one_channel`, `expected_signal_missing` (with the frequency, if a clean tone arrived at the wrong one, which is what a 44.1/48 kHz sample-rate mix-up does), and `expected_signal_intermittent`. When it all checks out, the finding is `expected_signal_found`. GLITS needs about 5 s of audio before it can be recognised. With `--expect`, the probe leaves out the stereo-content and bandwidth findings, which a test tone trips by design.
+
+The JSON report's `expect` section (present only with `--expect`) has `status` (`ok`, `missing`, `wrong_frequency`, `swapped`, `mono`, `left_missing`, `right_missing`, `no_ident` or `unrecognised`), `found`, `found_at_s`, `present_pct` (the share of the time it was there since it was first found), `level_dbfs` with `level_dbfs_left` / `level_dbfs_right` (sine peak level, so the -18 dBFS tone reads about -18; an MP3 encoder typically takes off a few tenths of a dB), `other_tone_hz`, `seconds_checked` and `seconds_by_status`.
+
 ## Exit codes
+
+For the probe (`streamprobe`, `stream-tools probe`); `send` has [its own](#sending-a-test-signal).
 
 | Code | Meaning |
 | --- | --- |
@@ -163,6 +237,7 @@ The main keys are:
 - `findings[]`: `{level, code, message}`, worst first. `level` is `bad`, `warn`, `info` or `ok`
 - `connection`, `headers`, `format`, `audio`, `delivery`, `metadata`: the measurements behind the findings. `format.frames` holds the frame-header analysis, and `format.ffprobe_format` / `format.ffprobe_stream` hold ffprobe's view
 - `timeline.points[]`: per-interval loudness, silence, stereo state, clipping, delivery state and title changes
+- `expect`: only with `--expect`, the expected test signal's status, level and timing (see [End-to-end tests](#end-to-end-tests))
 - `events[]`: a timestamped log; a condition that ends has a matching `<code>_end` event. To bound memory on very long runs, the log keeps up to 5000 events and the title history up to 2000 titles; `events_dropped` and `metadata.titles_dropped` count the rest
 - `thresholds`: the limits this version uses
 
@@ -194,6 +269,8 @@ You can still probe internal servers:
 - To reach an internal server by hostname, add `--allow-internal`.
 
 Even with internal addresses allowed, link-local and cloud-metadata addresses stay blocked unless you typed one yourself.
+
+`stream-tools send` applies the same guard to the server it sends to, with the same `--allow-internal` override.
 
 One limit applies to HLS: ffmpeg fetches the playlist and segments itself. streamprobe checks every host the playlist (and its first variant playlists) lists before handing over, but not hosts that appear later in a live playlist, or DNS answers that change after the check. ffmpeg is restricted to HTTP(S), and nothing it fetches reaches the report except decoded audio and decoder error lines (see [SECURITY.md](SECURITY.md)).
 
@@ -229,11 +306,13 @@ The app isn't notarised, so it's for the Mac it was built on. `open -a Streampro
 - **Delivery.** streamprobe models a player that buffers 2 s before it starts, fed by the real arrival times of the data. An underrun is a moment when that player would have gone silent to buffer, which is what listeners notice. A *stall* is 5 s or more with no data at all. Shorter gaps are normal, because some CDNs and proxies send data in bursts every couple of seconds. After 15 s with no data, streamprobe drops the connection and reconnects.
 - **HLS.** For `.m3u8` streams, ffmpeg fetches the playlist and segments itself, limited to HTTP(S). There are no ICY headers, no metadata and no byte counts, and the realtime ratio isn't reported because segments arrive in bursts. The listener-buffer model still applies.
 - **Timeouts.** The TLS handshake and response headers must arrive within 20 s, and error pages and playlists are read for a bounded time, so a server that drips bytes slowly can't hang the probe.
+- **Sending.** ffmpeg generates the test signal from its built-in sources (`aevalsrc`, `anoisesrc`, `anullsrc`) in real time, encodes it and writes it to a pipe. stream-tools makes the source connection itself (`PUT` with `Expect: 100-continue`, or `SOURCE`), waits for the server's answer before sending any audio, and forwards the encoded bytes.
+- **Expected signal.** With `--expect`, each 0.25 s block is also checked for the expected tone with a Goertzel filter (a single-frequency DFT), and for GLITS the 10 ms tone levels of the last 8 s are folded onto the 4 s GLITS cycle to find each channel's breaks. See [docs/FINDINGS.md](docs/FINDINGS.md#expected-signal---expect).
 - **Findings.** At the end, and live in the dashboard, a set of rules turns the measurements into findings with stable codes. The JSON report includes the thresholds that were used.
 
 ## Environment variables
 
-Nothing needs configuring: everything is a command-line option. streamprobe reads these variables if they're set:
+Nothing needs configuring: everything is a command-line option (and `send` reads its password from the variable you name with `--password-env`). These variables are read if they're set:
 
 | Variable | Example | Effect |
 | --- | --- | --- |
@@ -254,7 +333,7 @@ Licensed under either of
 
 at your option.
 
-Release archives include `THIRD_PARTY_LICENSES.txt`, with the licences of all the Rust crates streamprobe is built from. ffmpeg isn't included: it's a separate program, installed separately, with its own licence.
+Release archives include `THIRD_PARTY_LICENSES.txt`, with the licences of all the Rust crates stream-tools is built from. ffmpeg isn't included: it's a separate program, installed separately, with its own licence.
 
 ### Contribution
 

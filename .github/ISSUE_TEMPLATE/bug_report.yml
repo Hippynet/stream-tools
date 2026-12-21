@@ -1,5 +1,5 @@
 name: Bug report
-description: streamprobe crashed, hung, misreported a stream or didn't install
+description: streamprobe or stream-tools crashed, hung, misreported a stream or didn't install
 labels: [bug]
 body:
   - type: markdown
@@ -11,9 +11,9 @@ body:
   - type: input
     id: version
     attributes:
-      label: streamprobe version
-      description: Output of `streamprobe --version`
-      placeholder: streamprobe 0.1.0.0
+      label: Version
+      description: Output of `stream-tools --version` (or `streamprobe --version`)
+      placeholder: stream-tools 0.1.0.0
     validations:
       required: true
   - type: input
