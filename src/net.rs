@@ -232,7 +232,7 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }
 
-fn read_headers(conn: &mut Conn) -> Result<(Vec<u8>, Vec<u8>), NetError> {
+pub fn read_headers(conn: &mut Conn) -> Result<(Vec<u8>, Vec<u8>), NetError> {
     let mut buf = Vec::new();
     let mut tmp = [0u8; 4096];
     let deadline = Instant::now() + READ_DEADLINE; // a server dripping bytes can't hold us forever
@@ -401,139 +401,219 @@ pub fn start_allows_internal(url: &Url) -> Allow {
     }
 }
 
+/// Connect to `url`'s host: DNS, the internal-address guard, TCP and, for
+/// https, TLS (with timings and certificate details in the returned
+/// `ConnInfo`). We connect only to the addresses the guard checked, so DNS
+/// rebinding can't slip past it. On failure, what was learnt so far is left
+/// in `log.info`, and a certificate problem in `log.tls_error`.
+pub fn connect(url: &Url, insecure: bool, allow: Allow, log: &mut OpenLog) -> Result<(Conn, ConnInfo), NetError> {
+    let scheme = url.scheme().to_string();
+    if scheme != "http" && scheme != "https" {
+        return Err(err("bad_url", format!("unsupported scheme '{scheme}'")));
+    }
+    let host = match url.host() {
+        Some(Host::Domain(d)) => d.to_string(),
+        Some(Host::Ipv4(a)) => a.to_string(),
+        Some(Host::Ipv6(a)) => a.to_string(),
+        None => return Err(err("bad_url", format!("no host in URL {url}"))),
+    };
+    let port = url.port_or_known_default().unwrap_or(80);
+    let mut info = ConnInfo {
+        host: host.clone(),
+        port,
+        scheme: scheme.clone(),
+        ..Default::default()
+    };
+
+    let t0 = Instant::now();
+    let addrs: Vec<SocketAddr> = (host.as_str(), port)
+        .to_socket_addrs()
+        .map_err(|e| err("dns_failed", format!("DNS lookup failed for {host}: {e}")))?
+        .collect();
+    info.dns_ms = ms(t0);
+    let mut ips: Vec<String> = addrs.iter().map(|a| a.ip().to_string()).collect();
+    ips.sort();
+    ips.dedup();
+    info.addrs = ips;
+    if let Err(e) = guard(&host, &addrs, allow, "") {
+        log.info = Some(info);
+        return Err(e);
+    }
+
+    let t1 = Instant::now();
+    let mut sock = None;
+    let mut last_err = None;
+    for a in &addrs {
+        match TcpStream::connect_timeout(a, CONNECT_TIMEOUT) {
+            Ok(s) => {
+                info.ip = a.ip().to_string();
+                sock = Some((s, *a));
+                break;
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let (sock, addr) = match sock {
+        Some(s) => s,
+        None => {
+            log.info = Some(info);
+            return Err(err(
+                "tcp_failed",
+                format!(
+                    "TCP connect to {host}:{port} failed: {}",
+                    last_err.map(|e| e.to_string()).unwrap_or_default()
+                ),
+            ));
+        }
+    };
+    info.connect_ms = ms(t1);
+    let _ = sock.set_read_timeout(Some(CONNECT_TIMEOUT));
+    let _ = sock.set_write_timeout(Some(CONNECT_TIMEOUT));
+    let _ = sock.set_nodelay(true);
+
+    if scheme != "https" {
+        return Ok((Conn::Plain(sock), info));
+    }
+    let t2 = Instant::now();
+    let (tls, sock) = match tls_handshake(sock, &host, false) {
+        Ok(x) => x,
+        Err(e) => match cert_error(&e) {
+            Some(m) => {
+                log.tls_error = Some(m.clone());
+                if !insecure {
+                    log.info = Some(info);
+                    return Err(err(
+                        "tls_cert",
+                        format!(
+                            "TLS certificate verification failed: {m} (players will refuse this; re-run with --insecure to analyse the audio anyway)"
+                        ),
+                    ));
+                }
+                let s2 = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
+                    .map_err(|e| err("tcp_failed", format!("TCP reconnect failed: {e}")))?;
+                let _ = s2.set_read_timeout(Some(CONNECT_TIMEOUT));
+                tls_handshake(s2, &host, true).map_err(|e| err("tls_failed", format!("TLS handshake failed: {e}")))?
+            }
+            None => {
+                log.info = Some(info);
+                return Err(err("tls_failed", format!("TLS handshake failed: {e}")));
+            }
+        },
+    };
+    info.tls_ms = Some(ms(t2));
+    info.tls_version = tls.protocol_version().map(|v| match v {
+        rustls::ProtocolVersion::TLSv1_2 => "TLSv1.2".to_string(),
+        rustls::ProtocolVersion::TLSv1_3 => "TLSv1.3".to_string(),
+        o => format!("{o:?}"),
+    });
+    info.tls_cipher = tls
+        .negotiated_cipher_suite()
+        .map(|s| format!("{:?}", s.suite()).replace("TLS13_", "").replace("TLS_", ""));
+    if let Some((days, expires, issuer)) = tls
+        .peer_certificates()
+        .and_then(|c| c.first())
+        .and_then(|c| cert_info(c.as_ref()))
+    {
+        info.cert_days_left = Some(days);
+        info.cert_expires = Some(expires);
+        info.cert_issuer = issuer;
+    }
+    Ok((Conn::Tls(Box::new(StreamOwned::new(tls, sock))), info))
+}
+
+/// The `Host` header value for `url`: the host, plus the port if the URL has one.
+pub fn host_header(url: &Url) -> String {
+    let host = url.host_str().unwrap_or_default();
+    match url.port() {
+        Some(p) => format!("{host}:{p}"),
+        None => host.to_string(),
+    }
+}
+
+/// A parsed response head. `reason` and `headers` are cleaned and capped
+/// (server text); `location` is the raw Location header, for following.
+pub struct Head {
+    pub proto: String,
+    pub status: u16,
+    pub reason: String,
+    pub headers: Vec<(String, String)>,
+    pub location: Option<String>,
+}
+
+impl Head {
+    /// The status line as stored and shown, e.g. "ICY 200 OK" (cleaned).
+    pub fn status_line(&self) -> String {
+        format!("{} {} {}", self.proto, self.status, self.reason)
+            .trim()
+            .to_string()
+    }
+}
+
+/// Parse the response head returned by `read_headers`.
+pub fn parse_head(head: &[u8]) -> Result<Head, NetError> {
+    let head = String::from_utf8_lossy(head).to_string(); // headers are latin-1-ish
+    let mut lines = head.lines();
+    let status_line = lines.next().unwrap_or("").trim().to_string();
+    let Some(caps) = regex!(r"^(HTTP/\d(?:\.\d)?|ICY)\s+(\d{3})\s*(.*)$").captures(&status_line) else {
+        return Err(err(
+            "bad_response",
+            format!(
+                "unrecognised response: {:?}",
+                status_line.chars().take(80).collect::<String>()
+            ),
+        ));
+    };
+    let raw: Vec<(&str, &str)> = lines.filter_map(|l| l.split_once(':')).collect();
+    // stored/displayed copies are cleaned and capped; a redirect is followed
+    // with the full Location (signed CDN URLs are often longer than the cap)
+    let headers = raw
+        .iter()
+        .map(|(k, v)| (cap(&k.trim().to_lowercase(), 100), cap(v.trim(), 300)))
+        .collect();
+    let location = raw
+        .iter()
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("location"))
+        .map(|(_, v)| v.trim().chars().take(8192).collect::<String>());
+    Ok(Head {
+        proto: caps[1].to_string(),
+        status: caps[2].parse().unwrap_or(0),
+        reason: cap(&caps[3], 120),
+        headers,
+        location,
+    })
+}
+
+/// The text of an error response body (HTML tags stripped, cleaned, capped
+/// at 160 characters), read for at most a few seconds.
+pub fn error_text(conn: &mut Conn, leftover: Vec<u8>) -> String {
+    let mut body = leftover;
+    conn.set_read_timeout(Duration::from_secs(2));
+    let mut tmp = [0u8; 2048];
+    let until = Instant::now() + Duration::from_secs(4);
+    while body.len() < 2048 && Instant::now() < until {
+        match conn.read(&mut tmp) {
+            Ok(n) if n > 0 => body.extend_from_slice(&tmp[..n]),
+            _ => break,
+        }
+    }
+    cap(&strip_tags(&String::from_utf8_lossy(&body)), 160)
+}
+
 /// `allow_internal = false` refuses any hop (the URL itself, a redirect, a
 /// playlist entry) that resolves to an internal address, so a stream can't
 /// steer the probe into the network it runs on (routers, cloud metadata,
-/// admin pages) and copy what it finds into the report. We connect only to
-/// the addresses we checked, so DNS rebinding can't slip past it. (HLS is the
+/// admin pages) and copy what it finds into the report. (HLS is the
 /// exception: ffmpeg re-fetches the playlist and its segments itself; see
 /// SECURITY.md.)
 pub fn open_stream(start: &Url, insecure: bool, allow: Allow, log: &mut OpenLog) -> Result<Opened, NetError> {
     let mut url = start.clone();
     for _ in 0..8 {
-        let scheme = url.scheme().to_string();
-        if scheme != "http" && scheme != "https" {
-            return Err(err("bad_url", format!("unsupported scheme '{scheme}'")));
-        }
-        let host = match url.host() {
-            Some(Host::Domain(d)) => d.to_string(),
-            Some(Host::Ipv4(a)) => a.to_string(),
-            Some(Host::Ipv6(a)) => a.to_string(),
-            None => return Err(err("bad_url", format!("no host in URL {url}"))),
-        };
-        let port = url.port_or_known_default().unwrap_or(80);
+        let (mut conn, mut info) = connect(&url, insecure, allow, log)?;
         let path = match &url[Position::BeforePath..Position::AfterQuery] {
             "" => "/".to_string(),
             p => p.to_string(),
         };
-        let mut info = ConnInfo {
-            host: host.clone(),
-            port,
-            scheme: scheme.clone(),
-            ..Default::default()
-        };
-
-        let t0 = Instant::now();
-        let addrs: Vec<SocketAddr> = (host.as_str(), port)
-            .to_socket_addrs()
-            .map_err(|e| err("dns_failed", format!("DNS lookup failed for {host}: {e}")))?
-            .collect();
-        info.dns_ms = ms(t0);
-        let mut ips: Vec<String> = addrs.iter().map(|a| a.ip().to_string()).collect();
-        ips.sort();
-        ips.dedup();
-        info.addrs = ips;
-        if let Err(e) = guard(&host, &addrs, allow, "") {
-            log.info = Some(info);
-            return Err(e);
-        }
-
-        let t1 = Instant::now();
-        let mut sock = None;
-        let mut last_err = None;
-        for a in &addrs {
-            match TcpStream::connect_timeout(a, CONNECT_TIMEOUT) {
-                Ok(s) => {
-                    info.ip = a.ip().to_string();
-                    sock = Some((s, *a));
-                    break;
-                }
-                Err(e) => last_err = Some(e),
-            }
-        }
-        let (sock, addr) = match sock {
-            Some(s) => s,
-            None => {
-                log.info = Some(info);
-                return Err(err(
-                    "tcp_failed",
-                    format!(
-                        "TCP connect to {host}:{port} failed: {}",
-                        last_err.map(|e| e.to_string()).unwrap_or_default()
-                    ),
-                ));
-            }
-        };
-        info.connect_ms = ms(t1);
-        let _ = sock.set_read_timeout(Some(CONNECT_TIMEOUT));
-        let _ = sock.set_write_timeout(Some(CONNECT_TIMEOUT));
-        let _ = sock.set_nodelay(true);
-
-        let mut conn = if scheme == "https" {
-            let t2 = Instant::now();
-            let (tls, sock) = match tls_handshake(sock, &host, false) {
-                Ok(x) => x,
-                Err(e) => match cert_error(&e) {
-                    Some(m) => {
-                        log.tls_error = Some(m.clone());
-                        if !insecure {
-                            log.info = Some(info);
-                            return Err(err(
-                                "tls_cert",
-                                format!(
-                                    "TLS certificate verification failed: {m} (players will refuse this; re-run with --insecure to analyse the audio anyway)"
-                                ),
-                            ));
-                        }
-                        let s2 = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
-                            .map_err(|e| err("tcp_failed", format!("TCP reconnect failed: {e}")))?;
-                        let _ = s2.set_read_timeout(Some(CONNECT_TIMEOUT));
-                        tls_handshake(s2, &host, true)
-                            .map_err(|e| err("tls_failed", format!("TLS handshake failed: {e}")))?
-                    }
-                    None => {
-                        log.info = Some(info);
-                        return Err(err("tls_failed", format!("TLS handshake failed: {e}")));
-                    }
-                },
-            };
-            info.tls_ms = Some(ms(t2));
-            info.tls_version = tls.protocol_version().map(|v| match v {
-                rustls::ProtocolVersion::TLSv1_2 => "TLSv1.2".to_string(),
-                rustls::ProtocolVersion::TLSv1_3 => "TLSv1.3".to_string(),
-                o => format!("{o:?}"),
-            });
-            info.tls_cipher = tls
-                .negotiated_cipher_suite()
-                .map(|s| format!("{:?}", s.suite()).replace("TLS13_", "").replace("TLS_", ""));
-            if let Some((days, expires, issuer)) = tls
-                .peer_certificates()
-                .and_then(|c| c.first())
-                .and_then(|c| cert_info(c.as_ref()))
-            {
-                info.cert_days_left = Some(days);
-                info.cert_expires = Some(expires);
-                info.cert_issuer = issuer;
-            }
-            Conn::Tls(Box::new(StreamOwned::new(tls, sock)))
-        } else {
-            Conn::Plain(sock)
-        };
-
-        let hostport = match url.port() {
-            Some(p) => format!("{}:{p}", url.host_str().unwrap_or(&host)),
-            None => url.host_str().unwrap_or(&host).to_string(),
-        };
+        let hostport = host_header(&url);
         let req = format!(
             "GET {path} HTTP/1.0\r\nHost: {hostport}\r\nUser-Agent: {USER_AGENT}\r\nAccept: */*\r\nIcy-MetaData: 1\r\nConnection: close\r\n\r\n"
         );
@@ -550,37 +630,20 @@ pub fn open_stream(start: &Url, insecure: bool, allow: Allow, log: &mut OpenLog)
             }
         };
         info.headers_ms = ms(t3);
-
-        let head = String::from_utf8_lossy(&head).to_string(); // headers are latin-1-ish
-        let mut lines = head.lines();
-        let status_line = lines.next().unwrap_or("").trim().to_string();
-        let caps = match regex!(r"^(HTTP/\d(?:\.\d)?|ICY)\s+(\d{3})\s*(.*)$").captures(&status_line) {
-            Some(c) => c,
-            None => {
+        let head = match parse_head(&head) {
+            Ok(h) => h,
+            Err(e) => {
                 log.info = Some(info);
-                return Err(err(
-                    "bad_response",
-                    format!(
-                        "unrecognised response: {:?}",
-                        status_line.chars().take(80).collect::<String>()
-                    ),
-                ));
+                return Err(e);
             }
         };
-        let status: u16 = caps[2].parse().unwrap_or(0);
-        let reason = cap(&caps[3], 120);
-        info.status = format!("{} {status} {reason}", &caps[1]).trim().to_string();
-        let raw: Vec<(&str, &str)> = lines.filter_map(|l| l.split_once(':')).collect();
-        // stored/displayed copies are cleaned and capped; a redirect is followed
-        // with the full Location (signed CDN URLs are often longer than the cap)
-        let headers: Vec<(String, String)> = raw
-            .iter()
-            .map(|(k, v)| (cap(&k.trim().to_lowercase(), 100), cap(v.trim(), 300)))
-            .collect();
-        let location = raw
-            .iter()
-            .find(|(k, _)| k.trim().eq_ignore_ascii_case("location"))
-            .map(|(_, v)| v.trim().chars().take(8192).collect::<String>());
+        let Head {
+            status,
+            ref reason,
+            ref location,
+            ..
+        } = head;
+        info.status = head.status_line();
 
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
             if let Some(loc) = location.as_deref() {
@@ -593,17 +656,7 @@ pub fn open_stream(start: &Url, insecure: bool, allow: Allow, log: &mut OpenLog)
         }
         log.info = Some(info);
         if status != 200 {
-            let mut body = leftover;
-            conn.set_read_timeout(Duration::from_secs(2));
-            let mut tmp = [0u8; 2048];
-            let until = Instant::now() + Duration::from_secs(4);
-            while body.len() < 2048 && Instant::now() < until {
-                match conn.read(&mut tmp) {
-                    Ok(n) if n > 0 => body.extend_from_slice(&tmp[..n]),
-                    _ => break,
-                }
-            }
-            let text: String = cap(&strip_tags(&String::from_utf8_lossy(&body)), 160);
+            let text = error_text(&mut conn, leftover);
             let hint = match status {
                 401 => " (authentication required)",
                 403 => " (forbidden - listener limit reached, IP/geo block or restricted mount?)",
@@ -623,7 +676,7 @@ pub fn open_stream(start: &Url, insecure: bool, allow: Allow, log: &mut OpenLog)
         }
         return Ok(Opened {
             conn,
-            headers,
+            headers: head.headers,
             leftover,
             url,
         });
